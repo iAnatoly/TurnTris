@@ -24,6 +24,7 @@ export const NEXT_QUEUE_SIZE = 5;
 export const LOCK_DELAY_MS = 500;
 export const MAX_LOCK_RESETS = 15;
 export const SHIFT_PAUSE_MS = 900;
+export const MAX_START_LEVEL = 10;
 
 export interface EngineOptions {
   startLevel?: number;
@@ -32,9 +33,42 @@ export interface EngineOptions {
   rng?: () => number;
 }
 
+function clampStartLevel(level: number | undefined, fallback = 1): number {
+  if (typeof level !== 'number' || !Number.isFinite(level)) return fallback;
+  return Math.max(1, Math.min(MAX_START_LEVEL, Math.floor(level)));
+}
+
 export function getGravityIntervalMs(level: number): number {
-  const clamped = Math.max(1, level);
-  return Math.max(55, Math.round(850 * Math.pow(0.84, clamped - 1)));
+  const safe = typeof level === 'number' && Number.isFinite(level) ? Math.max(1, level) : 1;
+  return Math.max(55, Math.round(850 * Math.pow(0.84, safe - 1)));
+}
+
+function getDeepestCellRow(id: PieceId, y: number, rotation: RotationState): number {
+  const cells = getPieceCells(id, rotation);
+  let maxY = -Infinity;
+  for (const [, cy] of cells) {
+    if (y + cy > maxY) maxY = y + cy;
+  }
+  return maxY;
+}
+
+function sameOccupiedCellSet(
+  id: PieceId,
+  ax: number,
+  ay: number,
+  arot: RotationState,
+  bx: number,
+  by: number,
+  brot: RotationState,
+): boolean {
+  const aCells = getPieceCells(id, arot);
+  const bCells = getPieceCells(id, brot);
+  if (aCells.length !== bCells.length) return false;
+  const setA = new Set(aCells.map(([cx, cy]) => `${ax + cx},${ay + cy}`));
+  for (const [cx, cy] of bCells) {
+    if (!setA.has(`${bx + cx},${by + cy}`)) return false;
+  }
+  return true;
 }
 
 export class TurnTrisEngine {
@@ -76,6 +110,7 @@ export class TurnTrisEngine {
   private gravityAccMs = 0;
   private lockAccMs = 0;
   private lockResets = 0;
+  private lowestRow = -1;
   private isOnGround = false;
   private shiftPauseRemainingMs = 0;
   private pendingEvents: GameEvent[] = [];
@@ -83,7 +118,7 @@ export class TurnTrisEngine {
   constructor(options: EngineOptions = {}) {
     this.rng = options.rng ?? Math.random;
     this.bag = new PieceBag(this.rng);
-    this.startLevel = Math.max(1, Math.min(15, options.startLevel ?? 1));
+    this.startLevel = clampStartLevel(options.startLevel, 1);
     this.gravityShiftEnabled = options.gravityShiftEnabled ?? true;
     this.exoticPiecesEnabled = options.exoticPiecesEnabled ?? true;
     this.board = this.createEmptyBoard();
@@ -97,7 +132,7 @@ export class TurnTrisEngine {
 
   configure(options: Pick<EngineOptions, 'startLevel' | 'gravityShiftEnabled' | 'exoticPiecesEnabled'>): void {
     if (options.startLevel !== undefined) {
-      this.startLevel = Math.max(1, Math.min(15, options.startLevel));
+      this.startLevel = clampStartLevel(options.startLevel, this.startLevel);
     }
     if (options.gravityShiftEnabled !== undefined) {
       this.gravityShiftEnabled = options.gravityShiftEnabled;
@@ -120,6 +155,7 @@ export class TurnTrisEngine {
     this.gravityAccMs = 0;
     this.lockAccMs = 0;
     this.lockResets = 0;
+    this.lowestRow = -1;
     this.isOnGround = false;
     this.pendingEvents = [];
 
@@ -181,13 +217,13 @@ export class TurnTrisEngine {
   }
 
   /**
-   * Returns 0..1 danger level based on highest occupied visible cell (1 = top row occupied).
+   * Returns 0..1 danger level based on highest occupied cell (including buffer overhangs).
    */
   getDangerLevel(): number {
-    for (let y = BUFFER_ROWS; y < TOTAL_ROWS; y++) {
+    for (let y = 0; y < TOTAL_ROWS; y++) {
       for (let x = 0; x < BOARD_COLS; x++) {
         if (this.board[y][x] !== null) {
-          const rowsFromTop = y - BUFFER_ROWS;
+          const rowsFromTop = Math.max(0, y - BUFFER_ROWS);
           if (rowsFromTop >= 6) return 0;
           return Math.min(1, (6 - rowsFromTop) / 6);
         }
@@ -212,10 +248,10 @@ export class TurnTrisEngine {
     for (const [cx, cy] of cells) {
       const bx = x + cx;
       const by = y + cy;
-      if (bx < 0 || bx >= BOARD_COLS || by >= TOTAL_ROWS) {
+      if (bx < 0 || bx >= BOARD_COLS || by < 0 || by >= TOTAL_ROWS) {
         return false;
       }
-      if (by >= 0 && this.board[by][bx] !== null) {
+      if (this.board[by][bx] !== null) {
         return false;
       }
     }
@@ -231,14 +267,13 @@ export class TurnTrisEngine {
     return gy;
   }
 
-  private spawnPiece(id: PieceId): void {
+  private spawnPiece(id: PieceId, fromHold = false): void {
     const def = PIECES[id];
     const spawnX = Math.floor((BOARD_COLS - def.size) / 2);
     // Position the bottom-most cell of the piece just entering visible row 0 (board y = BUFFER_ROWS)
     const maxCellY = Math.max(...def.cells.map(([, cy]) => cy));
     let spawnY = BUFFER_ROWS - maxCellY;
     if (!this.canPlace(id, spawnX, spawnY, 0)) {
-      // Try one row higher in buffer
       spawnY -= 1;
     }
 
@@ -261,13 +296,15 @@ export class TurnTrisEngine {
       rotation: 0,
       lastActionWasRotate: false,
       lastKickIndex: 0,
+      lastKickWasSrsFinal: false,
     };
     this.gravityAccMs = 0;
     this.lockAccMs = 0;
     this.lockResets = 0;
+    this.lowestRow = getDeepestCellRow(id, spawnY, 0);
     this.isOnGround = !this.canPlace(id, spawnX, spawnY + 1, 0);
 
-    if (def.isExotic) {
+    if (def.isExotic && !fromHold) {
       this.pendingEvents.push({
         type: 'exotic_spawn',
         pieceId: id as ExoticPieceId,
@@ -276,12 +313,13 @@ export class TurnTrisEngine {
   }
 
   private spawnNextPiece(): void {
-    const nextId = this.nextQueue.shift() ?? this.bag.draw(this.stats.level, this.exoticPiecesEnabled);
+    const nextId =
+      this.nextQueue.shift() ?? this.bag.draw(this.stats.level, this.exoticPiecesEnabled);
     while (this.nextQueue.length < NEXT_QUEUE_SIZE) {
       this.nextQueue.push(this.bag.draw(this.stats.level, this.exoticPiecesEnabled));
     }
     this.holdUsed = false;
-    this.spawnPiece(nextId);
+    this.spawnPiece(nextId, false);
   }
 
   moveLateral(dx: -1 | 1): boolean {
@@ -290,9 +328,11 @@ export class TurnTrisEngine {
     if (!this.canPlace(this.active.id, nx, this.active.y, this.active.rotation)) {
       return false;
     }
+    const wasOnGround = this.isOnGround;
     this.active.x = nx;
     this.active.lastActionWasRotate = false;
-    this.onPieceAdjusted();
+    this.active.lastKickWasSrsFinal = false;
+    this.onPieceAdjusted(wasOnGround);
     this.pendingEvents.push({ type: 'move' });
     return true;
   }
@@ -300,7 +340,7 @@ export class TurnTrisEngine {
   rotate(delta: 1 | -1 | 2): boolean {
     if (this.status !== 'playing' || !this.active || this.isShiftPaused()) return false;
     const from = this.active.rotation;
-    const to = (((from + delta) % 4) + 4) % 4 as RotationState;
+    const to = ((((from + delta) % 4) + 4) % 4) as RotationState;
     const kicks = getWallKicks(this.active.id, from, to);
 
     for (let i = 0; i < kicks.length; i++) {
@@ -308,12 +348,18 @@ export class TurnTrisEngine {
       const nx = this.active.x + kx;
       const ny = this.active.y + ky;
       if (this.canPlace(this.active.id, nx, ny, to)) {
+        // Reject no-op rotations (e.g. O, X, or 180° flip on symmetric I5/Z5)
+        if (sameOccupiedCellSet(this.active.id, this.active.x, this.active.y, from, nx, ny, to)) {
+          return false;
+        }
+        const wasOnGround = this.isOnGround;
         this.active.x = nx;
         this.active.y = ny;
         this.active.rotation = to;
         this.active.lastActionWasRotate = true;
         this.active.lastKickIndex = i;
-        this.onPieceAdjusted();
+        this.active.lastKickWasSrsFinal = Math.abs(delta) === 1 && i === 4;
+        this.onPieceAdjusted(wasOnGround);
         const isTSpinSetup = this.detectTSpin() !== 'none';
         this.pendingEvents.push({ type: 'rotate', isTSpinSetup });
         return true;
@@ -327,8 +373,10 @@ export class TurnTrisEngine {
     if (this.canPlace(this.active.id, this.active.x, this.active.y + 1, this.active.rotation)) {
       this.active.y += 1;
       this.active.lastActionWasRotate = false;
+      this.active.lastKickWasSrsFinal = false;
       this.stats.score += 1;
       this.gravityAccMs = 0;
+      this.trackLowestRow();
       this.updateGroundState();
       this.pendingEvents.push({ type: 'soft_drop' });
       return true;
@@ -352,6 +400,7 @@ export class TurnTrisEngine {
     if (distance > 0) {
       piece.y = ghostY;
       piece.lastActionWasRotate = false;
+      piece.lastKickWasSrsFinal = false;
       this.stats.score += distance * 2;
     }
 
@@ -380,7 +429,7 @@ export class TurnTrisEngine {
     this.pendingEvents.push({ type: 'hold', pieceId: currentId });
 
     if (swappedIn) {
-      this.spawnPiece(swappedIn);
+      this.spawnPiece(swappedIn, true);
     } else {
       this.spawnNextPiece();
       this.holdUsed = true;
@@ -388,10 +437,31 @@ export class TurnTrisEngine {
     return true;
   }
 
-  private onPieceAdjusted(): void {
-    const wasOnGround = this.isOnGround;
+  /**
+   * Resets move-reset budget and lock timer only when the active piece reaches
+   * a strictly deeper occupied board row than ever before for this piece.
+   */
+  private trackLowestRow(): boolean {
+    if (!this.active) return false;
+    const deepest = getDeepestCellRow(this.active.id, this.active.y, this.active.rotation);
+    if (deepest > this.lowestRow) {
+      this.lowestRow = deepest;
+      this.lockResets = 0;
+      this.lockAccMs = 0;
+      return true;
+    }
+    return false;
+  }
+
+  private onPieceAdjusted(wasOnGround: boolean): void {
+    const reachedNewDepth = this.trackLowestRow();
     this.updateGroundState();
-    if ((wasOnGround || this.isOnGround) && this.lockResets < MAX_LOCK_RESETS) {
+    if (reachedNewDepth) return;
+
+    // Only consume a lock reset when adjusting a piece that was already grounded.
+    // Once MAX_LOCK_RESETS is exhausted at the current lowestRow, lockAccMs keeps accumulating
+    // (even across ledge step-offs or flat-floor 180° flips) so infinite stalling is impossible.
+    if (wasOnGround && this.lockResets < MAX_LOCK_RESETS) {
       this.lockAccMs = 0;
       this.lockResets += 1;
     }
@@ -408,9 +478,6 @@ export class TurnTrisEngine {
       this.active.y + 1,
       this.active.rotation,
     );
-    if (!this.isOnGround) {
-      this.lockAccMs = 0;
-    }
   }
 
   private detectTSpin(): 'none' | 'mini' | 'full' {
@@ -427,13 +494,13 @@ export class TurnTrisEngine {
     ];
     let occupied = 0;
     const occ = corners.map(([x, y]) => {
-      const blocked = x < 0 || x >= BOARD_COLS || y >= TOTAL_ROWS || (y >= 0 && this.board[y][x] !== null);
+      const blocked =
+        x < 0 || x >= BOARD_COLS || y >= TOTAL_ROWS || (y >= 0 && this.board[y][x] !== null);
       if (blocked) occupied += 1;
       return blocked;
     });
     if (occupied < 3) return 'none';
 
-    // Front corners by rotation state (0: top, 1: right, 2: bottom, 3: left)
     const frontPairs: Record<RotationState, [number, number]> = {
       0: [0, 1],
       1: [1, 2],
@@ -441,7 +508,7 @@ export class TurnTrisEngine {
       3: [3, 0],
     };
     const [f1, f2] = frontPairs[this.active.rotation];
-    if ((occ[f1] && occ[f2]) || this.active.lastKickIndex === 4) {
+    if ((occ[f1] && occ[f2]) || this.active.lastKickWasSrsFinal) {
       return 'full';
     }
     return 'mini';
@@ -485,6 +552,8 @@ export class TurnTrisEngine {
     this.active = null;
     this.isOnGround = false;
     this.lockAccMs = 0;
+    this.lockResets = 0;
+    this.lowestRow = -1;
 
     if (allAboveVisible) {
       this.status = 'gameover';
@@ -641,13 +710,11 @@ export class TurnTrisEngine {
       clearedCells,
     });
 
-    // Check level-up!
     const newLevel = Math.floor((this.linesIntoStartLevel + this.stats.lines) / LINES_PER_LEVEL) + 1;
     if (newLevel > this.stats.level) {
       const oldLevel = this.stats.level;
       this.stats.level = newLevel;
 
-      // Check newly unlocked exotic piece(s) across the level jump
       let unlockedExotic: ExoticPieceId | null = null;
       if (this.exoticPiecesEnabled) {
         for (let lv = oldLevel + 1; lv <= newLevel; lv++) {
@@ -706,7 +773,8 @@ export class TurnTrisEngine {
 
   tick(dtMs: number, softDropHeld = false, softDropFactor = 16): void {
     if (this.status !== 'playing') return;
-    const clampedDt = Math.min(dtMs, 100);
+    const clampedDt = Number.isFinite(dtMs) ? Math.max(0, Math.min(dtMs, 100)) : 0;
+    if (clampedDt === 0) return;
     this.stats.elapsedMs += clampedDt;
 
     if (this.shiftBanner) {
@@ -730,8 +798,12 @@ export class TurnTrisEngine {
     if (!this.active) return;
 
     const baseInterval = getGravityIntervalMs(this.stats.level);
+    const safeFactor =
+      typeof softDropFactor === 'number' && Number.isFinite(softDropFactor)
+        ? Math.max(2, softDropFactor)
+        : 16;
     const interval = softDropHeld
-      ? Math.max(20, Math.round(baseInterval / Math.max(2, softDropFactor)))
+      ? Math.max(20, Math.round(baseInterval / safeFactor))
       : baseInterval;
 
     this.gravityAccMs += clampedDt;
@@ -740,10 +812,12 @@ export class TurnTrisEngine {
       if (this.canPlace(this.active.id, this.active.x, this.active.y + 1, this.active.rotation)) {
         this.active.y += 1;
         this.active.lastActionWasRotate = false;
+        this.active.lastKickWasSrsFinal = false;
         if (softDropHeld) {
           this.stats.score += 1;
           this.pendingEvents.push({ type: 'soft_drop' });
         }
+        this.trackLowestRow();
         this.updateGroundState();
       } else {
         this.isOnGround = true;
@@ -752,6 +826,8 @@ export class TurnTrisEngine {
       }
     }
 
+    this.trackLowestRow();
+    this.updateGroundState();
     if (this.isOnGround && this.active) {
       this.lockAccMs += clampedDt;
       if (this.lockAccMs >= LOCK_DELAY_MS) {

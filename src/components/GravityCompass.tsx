@@ -6,6 +6,7 @@ import type { GameSettings, GravityDir } from '../game/types';
 interface GravityCompassProps {
   gravityDir: GravityDir;
   targetAngleDeg: number;
+  instantRotate?: boolean;
   settings: GameSettings;
   pressedCodes: Set<string>;
 }
@@ -13,6 +14,7 @@ interface GravityCompassProps {
 export const GravityCompass: React.FC<GravityCompassProps> = ({
   gravityDir,
   targetAngleDeg,
+  instantRotate = false,
   settings,
   pressedCodes,
 }) => {
@@ -32,7 +34,10 @@ export const GravityCompass: React.FC<GravityCompassProps> = ({
     <div className="panel compass-panel">
       <div className="panel-header">
         <span className="panel-title">GRAVITY</span>
-        <span className="gravity-pill" style={{ color: theme.accent, borderColor: theme.accentGlow }}>
+        <span
+          className="gravity-pill"
+          style={{ color: theme.accent, borderColor: theme.accentGlow }}
+        >
           {theme.arrow} {theme.label}
         </span>
       </div>
@@ -47,10 +52,13 @@ export const GravityCompass: React.FC<GravityCompassProps> = ({
             className="dial-needle"
             style={{
               transform: `rotate(${targetAngleDeg}deg)`,
+              transition: instantRotate
+                ? 'none'
+                : 'transform 620ms cubic-bezier(0.22, 1.2, 0.36, 1)',
               color: theme.accent,
             }}
           >
-            <svg width="28" height="28" viewBox="0 0 28 28">
+            <svg width="26" height="26" viewBox="0 0 28 28" aria-hidden="true">
               <path
                 d="M14 4 L14 22 M8 16 L14 23 L20 16"
                 fill="none"

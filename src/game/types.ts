@@ -45,6 +45,7 @@ export interface ActivePiece {
   rotation: RotationState;
   lastActionWasRotate: boolean;
   lastKickIndex: number;
+  lastKickWasSrsFinal: boolean;
 }
 
 export type GameAction =

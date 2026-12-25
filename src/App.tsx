@@ -1,22 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  Pause,
-  Play,
-  RotateCcw,
-  Settings,
-  Sparkles,
-  Trophy,
-  Volume2,
-  VolumeX,
-} from 'lucide-react';
+import { Pause, Play, RotateCcw, Settings, Volume2, VolumeX } from 'lucide-react';
 import { SoundEngine } from './audio/synth';
 import { ExoticCodex } from './components/ExoticCodex';
 import { GravityCompass } from './components/GravityCompass';
+import {
+  GameOverOverlay,
+  PauseOverlay,
+  ShiftBannerOverlay,
+  StartOverlay,
+} from './components/Overlays';
 import { PiecePreview } from './components/PiecePreview';
 import { SettingsModal } from './components/SettingsModal';
+import { TouchControls } from './components/TouchControls';
 import { LINES_PER_LEVEL, TurnTrisEngine } from './game/engine';
 import {
-  formatShiftLabel,
   GRAVITY_THEMES,
   mapBoardRelativeDirToAction,
   mapScreenDirToBoardAction,
@@ -70,20 +67,16 @@ function captureHud(engine: TurnTrisEngine): HudSnapshot {
   };
 }
 
-function formatDuration(ms: number): string {
-  const totalSec = Math.floor(ms / 1000);
-  const mins = Math.floor(totalSec / 60);
-  const secs = totalSec % 60;
-  return `${mins}:${secs.toString().padStart(2, '0')}`;
-}
-
 export const App: React.FC = () => {
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
   const [highScores, setHighScores] = useState<HighScoreEntry[]>(() => loadHighScores());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [newHighScore, setNewHighScore] = useState(false);
+  const [instantRotate, setInstantRotate] = useState(false);
+  const [canvasUnavailable, setCanvasUnavailable] = useState(false);
   const [pressedCodes, setPressedCodes] = useState<Set<string>>(() => new Set());
 
+  // Lazily initialized refs (never recreated on re-renders)
   const engineRef = useRef<TurnTrisEngine | null>(null);
   if (!engineRef.current) {
     engineRef.current = new TurnTrisEngine({
@@ -92,9 +85,19 @@ export const App: React.FC = () => {
       exoticPiecesEnabled: settings.exoticPiecesEnabled,
     });
   }
-  const rendererRef = useRef<ArenaRenderer>(new ArenaRenderer());
-  const soundRef = useRef<SoundEngine>(new SoundEngine());
+
+  const rendererRef = useRef<ArenaRenderer | null>(null);
+  if (!rendererRef.current) {
+    rendererRef.current = new ArenaRenderer();
+  }
+
+  const soundRef = useRef<SoundEngine | null>(null);
+  if (!soundRef.current) {
+    soundRef.current = new SoundEngine();
+  }
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -104,23 +107,51 @@ export const App: React.FC = () => {
 
   const [hud, setHud] = useState<HudSnapshot>(() => captureHud(engineRef.current!));
 
-  // Track currently held directional keys & DAS/ARR state for frame-accurate input
-  const heldScreenDirsRef = useRef<Set<ScreenDirection>>(new Set());
+  // Track held directional inputs keyed by source (e.code or touch:<dir>) so overlapping inputs never drop
+  const heldDirSourcesRef = useRef<Map<string, ScreenDirection>>(new Map());
   const lateralDasRef = useRef<{
     dir: -1 | 1 | 0;
     elapsedMs: number;
     repeatAccMs: number;
-  }>({ dir: 0, elapsedMs: 0, repeatAccMs: 0 });
+    triggered: boolean;
+  }>({ dir: 0, elapsedMs: 0, repeatAccMs: 0, triggered: false });
 
   useEffect(() => {
     saveSettings(settings);
-    soundRef.current.configure(settings.soundEnabled, settings.volume);
+    soundRef.current?.configure(settings.soundEnabled, settings.volume);
     engineRef.current?.configure({
       startLevel: settings.startLevel,
       gravityShiftEnabled: settings.gravityShiftEnabled,
       exoticPiecesEnabled: settings.exoticPiecesEnabled,
     });
   }, [settings]);
+
+  // Dispose Web Audio context cleanly on unmount
+  useEffect(() => {
+    const sound = soundRef.current;
+    return () => {
+      sound?.dispose();
+    };
+  }, []);
+
+  // Respect system prefers-reduced-motion dynamically
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const apply = () => rendererRef.current?.setReducedMotion(mq.matches);
+    apply();
+    mq.addEventListener('change', apply);
+    return () => mq.removeEventListener('change', apply);
+  }, []);
+
+  // Cache 2D canvas context once on mount
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    ctxRef.current = ctx;
+    setCanvasUnavailable(ctx === null);
+  }, []);
 
   const syncHud = useCallback(() => {
     if (engineRef.current) {
@@ -129,21 +160,37 @@ export const App: React.FC = () => {
   }, []);
 
   const clearHeldInputs = useCallback(() => {
-    heldScreenDirsRef.current.clear();
-    lateralDasRef.current = { dir: 0, elapsedMs: 0, repeatAccMs: 0 };
-    setPressedCodes(new Set());
+    heldDirSourcesRef.current.clear();
+    lateralDasRef.current = { dir: 0, elapsedMs: 0, repeatAccMs: 0, triggered: false };
+    setPressedCodes((prev) => (prev.size === 0 ? prev : new Set()));
   }, []);
 
   const startGame = useCallback(() => {
     const engine = engineRef.current!;
+    const renderer = rendererRef.current!;
     const s = settingsRef.current;
+
+    soundRef.current?.unlock();
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+
+    // Snap compass/previews immediately to 0° on restart without unwinding multiple turns
+    const needsSnap = engine.targetAngleDeg !== 0;
+    if (needsSnap) {
+      setInstantRotate(true);
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => setInstantRotate(false));
+      });
+    }
+
     engine.configure({
       startLevel: s.startLevel,
       gravityShiftEnabled: s.gravityShiftEnabled,
       exoticPiecesEnabled: s.exoticPiecesEnabled,
     });
     engine.start();
-    rendererRef.current.reset(0);
+    renderer.reset(0);
     clearHeldInputs();
     setNewHighScore(false);
     setSettingsOpen(false);
@@ -154,6 +201,9 @@ export const App: React.FC = () => {
     const engine = engineRef.current!;
     if (engine.status === 'playing' || engine.status === 'paused') {
       engine.togglePause();
+      if (engine.status === 'playing' && document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
       clearHeldInputs();
       syncHud();
     }
@@ -211,14 +261,55 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Process engine events -> audio, canvas VFX, high scores
+  const pressDirectionSource = useCallback(
+    (sourceKey: string, screenDir: ScreenDirection) => {
+      soundRef.current?.unlock();
+      heldDirSourcesRef.current.set(sourceKey, screenDir);
+      const action = resolveDirectionAction(screenDir);
+      if (action === 'MOVE_BOARD_LEFT') {
+        lateralDasRef.current = { dir: -1, elapsedMs: 0, repeatAccMs: 0, triggered: false };
+        dispatchGameAction('MOVE_BOARD_LEFT');
+      } else if (action === 'MOVE_BOARD_RIGHT') {
+        lateralDasRef.current = { dir: 1, elapsedMs: 0, repeatAccMs: 0, triggered: false };
+        dispatchGameAction('MOVE_BOARD_RIGHT');
+      } else if (action === 'SOFT_DROP') {
+        dispatchGameAction('SOFT_DROP');
+      } else if (action) {
+        dispatchGameAction(action);
+      }
+    },
+    [dispatchGameAction, resolveDirectionAction],
+  );
+
+  const releaseDirectionSource = useCallback(
+    (sourceKey: string) => {
+      if (!heldDirSourcesRef.current.delete(sourceKey)) return;
+      let remainingLat: -1 | 1 | 0 = 0;
+      for (const d of heldDirSourcesRef.current.values()) {
+        const act = resolveDirectionAction(d);
+        if (act === 'MOVE_BOARD_LEFT') remainingLat = -1;
+        else if (act === 'MOVE_BOARD_RIGHT') remainingLat = 1;
+      }
+      if (remainingLat !== lateralDasRef.current.dir) {
+        lateralDasRef.current = {
+          dir: remainingLat,
+          elapsedMs: 0,
+          repeatAccMs: 0,
+          triggered: false,
+        };
+      }
+    },
+    [resolveDirectionAction],
+  );
+
+  // Stable event processor (zero React state deps so RAF loop never restarts)
   const processEvents = useCallback(() => {
     const engine = engineRef.current!;
     const events = engine.drainEvents();
     if (events.length === 0) return false;
 
-    const sound = soundRef.current;
-    const renderer = rendererRef.current;
+    const sound = soundRef.current!;
+    const renderer = rendererRef.current!;
     const s = settingsRef.current;
     const theme = GRAVITY_THEMES[engine.gravityDir];
 
@@ -261,15 +352,15 @@ export const App: React.FC = () => {
         case 'level_up':
           sound.playLevelUp(ev.deltaDeg, ev.unlockedExotic !== null);
           if (ev.shiftType) {
-            renderer.triggerAngleChange(engine.targetAngleDeg);
-            // Reset held directional repeat across gravity shifts so stale holds never mis-steer
-            heldScreenDirsRef.current.clear();
-            lateralDasRef.current = { dir: 0, elapsedMs: 0, repeatAccMs: 0 };
+            renderer.triggerAngleChange(engine.targetAngleDeg, s.screenShake);
+            heldDirSourcesRef.current.clear();
+            lateralDasRef.current = { dir: 0, elapsedMs: 0, repeatAccMs: 0, triggered: false };
           }
           break;
         case 'game_over': {
           sound.playGameOver();
-          const prevBest = highScores[0]?.score ?? 0;
+          clearHeldInputs();
+          const prevBest = loadHighScores()[0]?.score ?? 0;
           const updated = recordHighScore({
             score: ev.score,
             level: ev.level,
@@ -284,19 +375,34 @@ export const App: React.FC = () => {
       }
     }
     return true;
-  }, [highScores]);
+  }, [clearHeldInputs]);
 
   // Keyboard bindings listener
   useEffect(() => {
+    const getBoundSet = (s: GameSettings) => new Set(Object.values(s.bindings));
+
+    const getCompassCodes = (s: GameSettings) => {
+      const b = s.bindings;
+      return new Set([
+        b.up,
+        b.down,
+        b.left,
+        b.right,
+        b.rotateCW,
+        b.rotateCCW,
+        b.hardDrop,
+        b.hold,
+      ]);
+    };
+
     const codeToScreenDir = (code: string, s: GameSettings): ScreenDirection | null => {
       const b = s.bindings;
       if (code === b.up) return 'UP';
       if (code === b.down) return 'DOWN';
       if (code === b.left) return 'LEFT';
       if (code === b.right) return 'RIGHT';
-      // Secondary fallback: allow Arrow keys alongside WASD+ when not bound elsewhere
       if (s.preset !== 'arrows_spatial') {
-        const boundValues = new Set(Object.values(b));
+        const boundValues = getBoundSet(s);
         if (!boundValues.has(code)) {
           if (code === 'ArrowUp') return 'UP';
           if (code === 'ArrowDown') return 'DOWN';
@@ -308,66 +414,86 @@ export const App: React.FC = () => {
     };
 
     const isGameKey = (code: string, s: GameSettings): boolean => {
-      const b = s.bindings;
+      const bound = getBoundSet(s);
       return (
-        Object.values(b).includes(code) ||
+        bound.has(code) ||
         code === 'Escape' ||
         code === 'ArrowUp' ||
         code === 'ArrowDown' ||
         code === 'ArrowLeft' ||
         code === 'ArrowRight' ||
-        code === 'Space' ||
-        code === 'ShiftRight'
+        code === 'Space'
       );
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (settingsOpenRef.current) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       const s = settingsRef.current;
+      const b = s.bindings;
+      const boundSet = getBoundSet(s);
       const engine = engineRef.current!;
+
+      // Always respect browser Cmd shortcuts and Ctrl/Alt combos (unless Ctrl/Alt key itself is bound)
+      if (e.metaKey) return;
+      const isModifierKeyItself =
+        e.code === 'ControlLeft' ||
+        e.code === 'ControlRight' ||
+        e.code === 'AltLeft' ||
+        e.code === 'AltRight';
+      if ((e.ctrlKey || e.altKey) && !(isModifierKeyItself && boundSet.has(e.code))) {
+        return;
+      }
 
       if (isGameKey(e.code, s)) {
         e.preventDefault();
       }
       if (e.repeat) return;
 
-      // Start from idle on Enter / Space
+      soundRef.current?.unlock();
+
       if (engine.status === 'idle') {
         if (e.code === 'Enter' || e.code === 'Space') {
+          e.preventDefault();
           startGame();
         }
         return;
       }
 
       if (engine.status === 'gameover') {
-        if (e.code === 'Enter' || e.code === s.bindings.restart) {
+        if (e.code === 'Enter' || e.code === b.restart) {
+          e.preventDefault();
           startGame();
         }
         return;
       }
 
-      if (e.code === s.bindings.pause || e.code === 'Escape') {
+      if (e.code === b.pause || e.code === 'Escape') {
+        e.preventDefault();
         togglePause();
         return;
       }
 
-      if (e.code === s.bindings.restart) {
-        startGame();
+      // Guard against accidental single-key restart next to KeyE during active play
+      if (e.code === b.restart) {
+        if (engine.status === 'paused' || e.shiftKey) {
+          e.preventDefault();
+          startGame();
+        }
         return;
       }
 
       if (engine.status !== 'playing') return;
 
-      setPressedCodes((prev) => {
-        if (prev.has(e.code)) return prev;
-        const next = new Set(prev);
-        next.add(e.code);
-        return next;
-      });
+      if (getCompassCodes(s).has(e.code)) {
+        setPressedCodes((prev) => {
+          if (prev.has(e.code)) return prev;
+          const next = new Set(prev);
+          next.add(e.code);
+          return next;
+        });
+      }
 
-      const b = s.bindings;
       if (e.code === b.hardDrop) {
         dispatchGameAction('HARD_DROP');
         return;
@@ -386,7 +512,9 @@ export const App: React.FC = () => {
       }
       if (
         e.code === b.hold ||
-        (b.hold === 'ShiftLeft' && (e.code === 'ShiftRight' || e.code === 'KeyC'))
+        (b.hold === 'ShiftLeft' &&
+          !boundSet.has(e.code) &&
+          (e.code === 'ShiftRight' || e.code === 'KeyC'))
       ) {
         dispatchGameAction('HOLD');
         return;
@@ -394,45 +522,18 @@ export const App: React.FC = () => {
 
       const screenDir = codeToScreenDir(e.code, s);
       if (screenDir) {
-        heldScreenDirsRef.current.add(screenDir);
-        const action = resolveDirectionAction(screenDir);
-        if (action === 'MOVE_BOARD_LEFT') {
-          lateralDasRef.current = { dir: -1, elapsedMs: 0, repeatAccMs: 0 };
-          dispatchGameAction('MOVE_BOARD_LEFT');
-        } else if (action === 'MOVE_BOARD_RIGHT') {
-          lateralDasRef.current = { dir: 1, elapsedMs: 0, repeatAccMs: 0 };
-          dispatchGameAction('MOVE_BOARD_RIGHT');
-        } else if (action === 'SOFT_DROP') {
-          dispatchGameAction('SOFT_DROP');
-        } else if (action) {
-          dispatchGameAction(action);
-        }
+        pressDirectionSource(e.code, screenDir);
       }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      const s = settingsRef.current;
       setPressedCodes((prev) => {
         if (!prev.has(e.code)) return prev;
         const next = new Set(prev);
         next.delete(e.code);
         return next;
       });
-
-      const screenDir = codeToScreenDir(e.code, s);
-      if (screenDir) {
-        heldScreenDirsRef.current.delete(screenDir);
-        // Check if opposite lateral key is still held
-        let remainingLat: -1 | 1 | 0 = 0;
-        for (const d of heldScreenDirsRef.current) {
-          const act = resolveDirectionAction(d);
-          if (act === 'MOVE_BOARD_LEFT') remainingLat = -1;
-          else if (act === 'MOVE_BOARD_RIGHT') remainingLat = 1;
-        }
-        if (remainingLat !== lateralDasRef.current.dir) {
-          lateralDasRef.current = { dir: remainingLat, elapsedMs: 0, repeatAccMs: 0 };
-        }
-      }
+      releaseDirectionSource(e.code);
     };
 
     const onVisibility = () => {
@@ -457,7 +558,15 @@ export const App: React.FC = () => {
       window.removeEventListener('blur', onBlur);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [clearHeldInputs, dispatchGameAction, resolveDirectionAction, startGame, syncHud, togglePause]);
+  }, [
+    clearHeldInputs,
+    dispatchGameAction,
+    pressDirectionSource,
+    releaseDirectionSource,
+    startGame,
+    syncHud,
+    togglePause,
+  ]);
 
   // Main 60fps simulation + render loop
   useEffect(() => {
@@ -466,33 +575,49 @@ export const App: React.FC = () => {
     let hudSyncAcc = 0;
 
     const frame = (now: number) => {
+      // Schedule next frame first so transient errors can never halt the loop
+      rafId = window.requestAnimationFrame(frame);
+
       const dt = Math.min(64, Math.max(0, now - lastTs));
       lastTs = now;
 
       const engine = engineRef.current!;
-      const renderer = rendererRef.current;
+      const renderer = rendererRef.current!;
       const s = settingsRef.current;
 
       if (engine.status === 'playing' && !engine.isShiftPaused()) {
-        // DAS / ARR lateral auto-repeat
+        // Frame-accurate DAS / ARR with overshoot handling and wall-reset protection
         const das = lateralDasRef.current;
         if (das.dir !== 0) {
           das.elapsedMs += dt;
           if (das.elapsedMs >= s.dasMs) {
-            das.repeatAccMs += dt;
             const stepMs = Math.max(10, s.arrMs);
+            if (!das.triggered) {
+              das.triggered = true;
+              const overshoot = Math.min(das.elapsedMs - s.dasMs, stepMs * 2);
+              if (engine.moveLateral(das.dir)) {
+                das.repeatAccMs = overshoot;
+              } else {
+                das.repeatAccMs = 0;
+              }
+            } else {
+              das.repeatAccMs = Math.min(das.repeatAccMs + dt, stepMs * 4);
+            }
+
             while (das.repeatAccMs >= stepMs) {
               das.repeatAccMs -= stepMs;
-              if (!engine.moveLateral(das.dir)) break;
+              if (!engine.moveLateral(das.dir)) {
+                das.repeatAccMs = 0;
+                break;
+              }
             }
           }
         }
       }
 
-      // Check whether soft-drop key is currently held
       let softDropHeld = false;
       if (engine.status === 'playing' && !engine.isShiftPaused()) {
-        for (const d of heldScreenDirsRef.current) {
+        for (const d of heldDirSourcesRef.current.values()) {
           if (resolveDirectionAction(d) === 'SOFT_DROP') {
             softDropHeld = true;
             break;
@@ -501,34 +626,41 @@ export const App: React.FC = () => {
       }
 
       engine.tick(dt, softDropHeld, s.softDropFactor);
-      const hadEvents = processEvents();
-      renderer.update(dt, engine);
 
-      // Render high-DPI square arena canvas
+      let hadEvents = false;
+      try {
+        hadEvents = processEvents();
+      } catch (err) {
+        console.error('Event processing error:', err);
+      }
+
+      renderer.update(dt, engine, s.screenShake);
+
       const canvas = canvasRef.current;
-      if (canvas) {
+      const ctx = ctxRef.current;
+      if (canvas && ctx) {
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const targetPx = Math.round(ARENA_SIZE * dpr);
         if (canvas.width !== targetPx || canvas.height !== targetPx) {
           canvas.width = targetPx;
           canvas.height = targetPx;
         }
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.save();
-          ctx.scale(dpr, dpr);
-          renderer.render(ctx, engine, s.ghostPiece);
-          ctx.restore();
-        }
+        ctx.save();
+        ctx.scale(dpr, dpr);
+        renderer.render(ctx, engine, s.ghostPiece);
+        ctx.restore();
       }
 
-      hudSyncAcc += dt;
-      if (hadEvents || hudSyncAcc >= 120) {
+      if (hadEvents) {
         hudSyncAcc = 0;
         setHud(captureHud(engine));
+      } else if (engine.status === 'playing') {
+        hudSyncAcc += dt;
+        if (hudSyncAcc >= 160) {
+          hudSyncAcc = 0;
+          setHud(captureHud(engine));
+        }
       }
-
-      rafId = window.requestAnimationFrame(frame);
     };
 
     rafId = window.requestAnimationFrame(frame);
@@ -537,11 +669,7 @@ export const App: React.FC = () => {
 
   const theme = GRAVITY_THEMES[hud.gravityDir];
   const bestScore = Math.max(highScores[0]?.score ?? 0, hud.stats.score);
-
-  const handleTouchDir = (dir: ScreenDirection) => {
-    const action = resolveDirectionAction(dir);
-    if (action) dispatchGameAction(action);
-  };
+  const codexLevel = hud.status === 'idle' ? settings.startLevel : hud.stats.level;
 
   return (
     <div
@@ -556,7 +684,9 @@ export const App: React.FC = () => {
     >
       <header className="top-bar">
         <div className="brand">
-          <div className="brand-badge">TT</div>
+          <div className="brand-badge" aria-hidden="true">
+            TT
+          </div>
           <div className="brand-text">
             <h1>TURNTRIS</h1>
             <span className="brand-sub">GRAVITY SHIFT · EXOTIC POLYOMINOES</span>
@@ -566,22 +696,42 @@ export const App: React.FC = () => {
         <div className="top-actions">
           {hud.status === 'playing' || hud.status === 'paused' ? (
             <>
-              <button className="icon-btn" onClick={togglePause} title="Pause / Resume (P)">
+              <button
+                className="icon-btn"
+                onClick={togglePause}
+                aria-label={hud.status === 'paused' ? 'Resume game' : 'Pause game'}
+                title="Pause / Resume (P)"
+              >
                 {hud.status === 'paused' ? <Play size={16} /> : <Pause size={16} />}
               </button>
-              <button className="icon-btn" onClick={startGame} title="Restart (R)">
+              <button
+                className="icon-btn"
+                onClick={startGame}
+                aria-label="Restart game"
+                title="Restart (Shift+R in game)"
+              >
                 <RotateCcw size={16} />
               </button>
             </>
           ) : null}
           <button
             className="icon-btn"
-            onClick={() => setSettings((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }))}
+            onClick={() => {
+              soundRef.current?.unlock();
+              setSettings((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }));
+            }}
+            aria-label={settings.soundEnabled ? 'Mute audio' : 'Unmute audio'}
+            aria-pressed={!settings.soundEnabled}
             title={settings.soundEnabled ? 'Mute Audio' : 'Unmute Audio'}
           >
             {settings.soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
           </button>
-          <button className="icon-btn" onClick={openSettings} title="Controls & Settings">
+          <button
+            className="icon-btn"
+            onClick={openSettings}
+            aria-label="Controls and settings"
+            title="Controls & Settings"
+          >
             <Settings size={16} />
           </button>
         </div>
@@ -599,7 +749,9 @@ export const App: React.FC = () => {
               <PiecePreview
                 pieceId={hud.holdPiece}
                 cellSize={16}
+                maxBoxSize={66}
                 rotationDeg={hud.targetAngleDeg}
+                instantRotate={instantRotate}
                 dimmed={hud.holdUsed}
               />
             </div>
@@ -649,6 +801,7 @@ export const App: React.FC = () => {
           <GravityCompass
             gravityDir={hud.gravityDir}
             targetAngleDeg={hud.targetAngleDeg}
+            instantRotate={instantRotate}
             settings={settings}
             pressedCodes={pressedCodes}
           />
@@ -662,215 +815,63 @@ export const App: React.FC = () => {
               className="arena-canvas"
               width={ARENA_SIZE}
               height={ARENA_SIZE}
+              aria-label={`TurnTris playfield, level ${hud.stats.level}, gravity ${theme.label}, score ${hud.stats.score}`}
             />
 
-            {/* LEVEL-UP / GRAVITY SHIFT KINETIC BANNER */}
+            {canvasUnavailable && (
+              <div className="arena-overlay">
+                <div className="overlay-card compact-card" role="alert">
+                  <h2>Canvas Unavailable</h2>
+                  <p className="hero-desc">
+                    Your browser could not initialize a 2D rendering context. Try reloading or
+                    disabling strict canvas blocking for this site.
+                  </p>
+                </div>
+              </div>
+            )}
+
             {hud.status === 'playing' && hud.shiftBanner && (
-              <div className="shift-banner" key={hud.shiftBanner.newLevel}>
-                <div className="shift-banner-lv">LEVEL {hud.shiftBanner.newLevel}</div>
-                {hud.shiftBanner.shiftType && (
-                  <div className="shift-banner-dir">
-                    <span className="shift-arrow">{GRAVITY_THEMES[hud.shiftBanner.newGravity].arrow}</span>
-                    <span>
-                      {formatShiftLabel(hud.shiftBanner.shiftType)} ·{' '}
-                      {GRAVITY_THEMES[hud.shiftBanner.newGravity].label}
-                    </span>
-                  </div>
-                )}
-                {hud.shiftBanner.unlockedExotic && (
-                  <div className="shift-banner-unlock">
-                    <Sparkles size={14} />
-                    <span>
-                      UNLOCKED: <strong>{PIECES[hud.shiftBanner.unlockedExotic].name}</strong>
-                    </span>
-                    <PiecePreview pieceId={hud.shiftBanner.unlockedExotic} cellSize={9} />
-                  </div>
-                )}
-              </div>
+              <ShiftBannerOverlay banner={hud.shiftBanner} />
             )}
 
-            {/* IDLE / START SCREEN OVERLAY */}
-            {hud.status === 'idle' && (
-              <div className="arena-overlay">
-                <div className="overlay-card start-card">
-                  <div className="hero-pill">GRAVITY-SHIFTING TETRIS</div>
-                  <h2 className="hero-title">TURNTRIS</h2>
-                  <p className="hero-desc">
-                    Every {LINES_PER_LEVEL} lines, gravity rotates <strong>90° or 180°</strong> and a rare{' '}
-                    <strong>complex polyomino</strong> enters the bag.
-                  </p>
-
-                  <div className="start-options">
-                    <div className="option-row">
-                      <span>Start Level</span>
-                      <div className="stepper">
-                        <button
-                          onClick={() =>
-                            setSettings((s) => ({ ...s, startLevel: Math.max(1, s.startLevel - 1) }))
-                          }
-                        >
-                          −
-                        </button>
-                        <span>{settings.startLevel}</span>
-                        <button
-                          onClick={() =>
-                            setSettings((s) => ({ ...s, startLevel: Math.min(10, s.startLevel + 1) }))
-                          }
-                        >
-                          +
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="option-toggles">
-                      <button
-                        className={`chip-toggle ${settings.gravityShiftEnabled ? 'active' : ''}`}
-                        onClick={() =>
-                          setSettings((s) => ({
-                            ...s,
-                            gravityShiftEnabled: !s.gravityShiftEnabled,
-                          }))
-                        }
-                      >
-                        Gravity Shifts: {settings.gravityShiftEnabled ? 'ON' : 'OFF'}
-                      </button>
-                      <button
-                        className={`chip-toggle ${settings.exoticPiecesEnabled ? 'active' : ''}`}
-                        onClick={() =>
-                          setSettings((s) => ({
-                            ...s,
-                            exoticPiecesEnabled: !s.exoticPiecesEnabled,
-                          }))
-                        }
-                      >
-                        Exotic Pieces: {settings.exoticPiecesEnabled ? 'ON' : 'OFF'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="start-actions">
-                    <button className="primary-btn btn-lg" onClick={startGame}>
-                      <Play size={18} fill="currentColor" /> PLAY NOW
-                    </button>
-                    <button className="ghost-btn" onClick={openSettings}>
-                      <Settings size={15} /> Controls (WASD+)
-                    </button>
-                  </div>
-
-                  <div className="controls-teaser">
-                    <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move &amp; Drop</span>
-                    <span><kbd>Q</kbd>/<kbd>E</kbd> Rotate</span>
-                    <span><kbd>Space</kbd> Hard Drop</span>
-                    <span><kbd>Shift</kbd> Hold</span>
-                  </div>
-                </div>
-              </div>
+            {hud.status === 'idle' && !canvasUnavailable && (
+              <StartOverlay
+                settings={settings}
+                onUpdateSettings={setSettings}
+                onStart={startGame}
+                onOpenSettings={openSettings}
+              />
             )}
 
-            {/* PAUSED OVERLAY */}
             {hud.status === 'paused' && !settingsOpen && (
-              <div className="arena-overlay">
-                <div className="overlay-card compact-card">
-                  <h2>PAUSED</h2>
-                  <p className="hero-desc">
-                    Gravity is pulling <strong>{theme.label} {theme.arrow}</strong>
-                  </p>
-                  <div className="start-actions">
-                    <button className="primary-btn" onClick={togglePause}>
-                      <Play size={16} fill="currentColor" /> Resume
-                    </button>
-                    <button className="ghost-btn" onClick={startGame}>
-                      <RotateCcw size={15} /> Restart
-                    </button>
-                    <button className="ghost-btn" onClick={openSettings}>
-                      <Settings size={15} /> Settings
-                    </button>
-                  </div>
-                </div>
-              </div>
+              <PauseOverlay
+                gravityDir={hud.gravityDir}
+                onResume={togglePause}
+                onRestart={startGame}
+                onOpenSettings={openSettings}
+              />
             )}
 
-            {/* GAME OVER OVERLAY */}
             {hud.status === 'gameover' && (
-              <div className="arena-overlay">
-                <div className="overlay-card gameover-card">
-                  {newHighScore && (
-                    <div className="record-badge">
-                      <Trophy size={14} /> NEW HIGH SCORE!
-                    </div>
-                  )}
-                  <h2>GAME OVER</h2>
-                  <div className="final-score">{hud.stats.score.toLocaleString()}</div>
-
-                  <div className="summary-grid">
-                    <div>
-                      <span>LEVEL</span>
-                      <strong>{hud.stats.level}</strong>
-                    </div>
-                    <div>
-                      <span>LINES</span>
-                      <strong>{hud.stats.lines}</strong>
-                    </div>
-                    <div>
-                      <span>SHIFTS</span>
-                      <strong>{hud.stats.gravityShifts}</strong>
-                    </div>
-                    <div>
-                      <span>EXOTICS</span>
-                      <strong>{hud.stats.exoticsPlaced}</strong>
-                    </div>
-                    <div>
-                      <span>MAX COMBO</span>
-                      <strong>{hud.stats.maxCombo > 0 ? `×${hud.stats.maxCombo + 1}` : '—'}</strong>
-                    </div>
-                    <div>
-                      <span>TIME</span>
-                      <strong>{formatDuration(hud.stats.elapsedMs)}</strong>
-                    </div>
-                  </div>
-
-                  {highScores.length > 0 && (
-                    <div className="leaderboard">
-                      <div className="leaderboard-title">TOP SCORES</div>
-                      {highScores.slice(0, 4).map((entry, idx) => (
-                        <div key={entry.id} className="lb-row">
-                          <span className="lb-rank">#{idx + 1}</span>
-                          <span className="lb-score">{entry.score.toLocaleString()}</span>
-                          <span className="lb-meta">
-                            L{entry.level} · {entry.lines}L · {entry.gravityShifts}↻
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="start-actions">
-                    <button className="primary-btn btn-lg" onClick={startGame}>
-                      <RotateCcw size={16} /> PLAY AGAIN
-                    </button>
-                  </div>
-                </div>
-              </div>
+              <GameOverOverlay
+                stats={hud.stats}
+                highScores={highScores}
+                newHighScore={newHighScore}
+                onPlayAgain={startGame}
+              />
             )}
           </div>
 
-          {/* TOUCH CONTROLS (shown on mobile / narrow screens) */}
-          <div className="touch-bar" aria-label="Touch controls">
-            <div className="touch-dpad">
-              <button onClick={() => handleTouchDir('LEFT')} aria-label="Left">←</button>
-              <div className="touch-dpad-vert">
-                <button onClick={() => handleTouchDir('UP')} aria-label="Up">↑</button>
-                <button onClick={() => handleTouchDir('DOWN')} aria-label="Down">↓</button>
-              </div>
-              <button onClick={() => handleTouchDir('RIGHT')} aria-label="Right">→</button>
-            </div>
-            <div className="touch-actions">
-              <button onClick={() => dispatchGameAction('ROTATE_CCW')}>↺</button>
-              <button onClick={() => dispatchGameAction('ROTATE_CW')}>↻</button>
-              <button onClick={() => dispatchGameAction('HOLD')}>HOLD</button>
-              <button className="touch-drop" onClick={() => dispatchGameAction('HARD_DROP')}>DROP</button>
-            </div>
-          </div>
+          <TouchControls
+            gravityDir={hud.gravityDir}
+            settings={settings}
+            onDirectionDown={(dir) => pressDirectionSource(`touch:${dir}`, dir)}
+            onDirectionUp={(dir) => releaseDirectionSource(`touch:${dir}`)}
+            onAction={(action) => {
+              soundRef.current?.unlock();
+              dispatchGameAction(action);
+            }}
+          />
         </section>
 
         {/* RIGHT RAIL */}
@@ -891,7 +892,9 @@ export const App: React.FC = () => {
                     <PiecePreview
                       pieceId={id}
                       cellSize={idx === 0 ? 15 : 12}
+                      maxBoxSize={idx === 0 ? 58 : 44}
                       rotationDeg={hud.targetAngleDeg}
+                      instantRotate={instantRotate}
                     />
                     {def.isExotic && <span className="exotic-tag">EXOTIC</span>}
                   </div>
@@ -903,7 +906,7 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          <ExoticCodex level={hud.stats.level} enabled={settings.exoticPiecesEnabled} />
+          <ExoticCodex level={codexLevel} enabled={settings.exoticPiecesEnabled} />
         </aside>
       </main>
 

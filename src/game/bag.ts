@@ -6,8 +6,8 @@ import type { ExoticPieceId, PieceId } from './types';
  * at the given level. Level 1 is always 0% (pure classic warmup).
  */
 export function getExoticSpawnChance(level: number, enabled: boolean): number {
-  if (!enabled || level < 2) return 0;
-  // Level 2: 6%, Level 3: 9%, Level 4: 11%, ... capped at 24%
+  if (!enabled || !Number.isFinite(level) || level < 2) return 0;
+  // Level 2: ~6.2%, Level 3: ~8.4%, ..., capped at 24%
   const unlockedCount = getUnlockedExotics(level).length;
   if (unlockedCount === 0) return 0;
   return Math.min(0.24, 0.04 + unlockedCount * 0.022);
@@ -16,9 +16,10 @@ export function getExoticSpawnChance(level: number, enabled: boolean): number {
 export class PieceBag {
   private classicBag: PieceId[] = [];
   private exoticCooldown = 0;
+  private lastExoticId: ExoticPieceId | null = null;
   private rng: () => number;
   private debutExotic: ExoticPieceId | null = null;
-  private debutBoostRemaining = 0;
+  private debutExoticDrawsRemaining = 0;
 
   constructor(rng: () => number = Math.random) {
     this.rng = rng;
@@ -27,17 +28,18 @@ export class PieceBag {
   reset(): void {
     this.classicBag = [];
     this.exoticCooldown = 0;
+    this.lastExoticId = null;
     this.debutExotic = null;
-    this.debutBoostRemaining = 0;
+    this.debutExoticDrawsRemaining = 0;
   }
 
   /**
-   * Called when a new exotic piece is unlocked on level-up so it gets a gentle
-   * debut weight boost within the exotic pool for the next few draws.
+   * Called when a new exotic piece is unlocked on level-up so it gets a debut
+   * weight boost across the next 3 exotic draws (or until it appears once).
    */
   notifyUnlock(pieceId: ExoticPieceId): void {
     this.debutExotic = pieceId;
-    this.debutBoostRemaining = 12;
+    this.debutExoticDrawsRemaining = 3;
   }
 
   private nextClassic(): PieceId {
@@ -53,24 +55,46 @@ export class PieceBag {
   }
 
   private pickExotic(unlocked: readonly ExoticPieceId[]): ExoticPieceId {
-    if (unlocked.length === 1) return unlocked[0];
-    const weights = unlocked.map((id) =>
-      this.debutExotic === id && this.debutBoostRemaining > 0 ? 2.4 : 1.0,
+    if (unlocked.length === 1) {
+      const chosen = unlocked[0];
+      this.lastExoticId = chosen;
+      if (this.debutExoticDrawsRemaining > 0) {
+        this.debutExoticDrawsRemaining -= 1;
+        if (chosen === this.debutExotic) this.debutExoticDrawsRemaining = 0;
+      }
+      return chosen;
+    }
+
+    // Prevent back-to-back repeats of the exact same exotic piece when 2+ are unlocked
+    const candidates = unlocked.filter((id) => id !== this.lastExoticId);
+    const pool = candidates.length > 0 ? candidates : unlocked;
+
+    const weights = pool.map((id) =>
+      this.debutExotic === id && this.debutExoticDrawsRemaining > 0 ? 2.6 : 1.0,
     );
     const total = weights.reduce((a, b) => a + b, 0);
     let r = this.rng() * total;
-    for (let i = 0; i < unlocked.length; i++) {
+    let chosen = pool[pool.length - 1];
+    for (let i = 0; i < pool.length; i++) {
       r -= weights[i];
-      if (r <= 0) return unlocked[i];
+      if (r <= 0) {
+        chosen = pool[i];
+        break;
+      }
     }
-    return unlocked[unlocked.length - 1];
+
+    this.lastExoticId = chosen;
+    if (this.debutExoticDrawsRemaining > 0) {
+      if (chosen === this.debutExotic) {
+        this.debutExoticDrawsRemaining = 0;
+      } else {
+        this.debutExoticDrawsRemaining -= 1;
+      }
+    }
+    return chosen;
   }
 
   draw(level: number, exoticEnabled: boolean): PieceId {
-    if (this.debutBoostRemaining > 0) {
-      this.debutBoostRemaining -= 1;
-    }
-
     const chance = getExoticSpawnChance(level, exoticEnabled);
     if (chance > 0 && this.exoticCooldown === 0) {
       const unlocked = getUnlockedExotics(level);

@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import {
-  DEFAULT_SETTINGS,
+  cloneDefaultSettings,
   formatKeyCode,
   PRESET_BINDINGS,
 } from '../game/settings';
@@ -29,7 +29,7 @@ const BINDING_LABELS: Array<{ key: keyof ControlBindings; label: string }> = [
   { key: 'hardDrop', label: 'Hard Drop' },
   { key: 'hold', label: 'Hold Piece' },
   { key: 'pause', label: 'Pause / Resume' },
-  { key: 'restart', label: 'Quick Restart' },
+  { key: 'restart', label: 'Restart (Shift+Key in game)' },
 ];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -38,30 +38,92 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
 }) => {
   const [capturingKey, setCapturingKey] = useState<keyof ControlBindings | null>(null);
+  const [swapNote, setSwapNote] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
 
+  // Move focus into dialog on open & restore trigger focus on close
   useEffect(() => {
-    if (!capturingKey) return;
+    prevFocusRef.current = document.activeElement as HTMLElement | null;
+    const dialog = dialogRef.current;
+    const firstFocusable = dialog?.querySelector<HTMLElement>(
+      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+    );
+    firstFocusable?.focus();
+    return () => {
+      prevFocusRef.current?.focus();
+    };
+  }, []);
+
+  // Keyboard handling: capture keybind, Escape to close, Tab focus trap
+  useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.code === 'Escape') {
+      if (capturingKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.code === 'Escape') {
+          setCapturingKey(null);
+          return;
+        }
+        if (e.code === 'MetaLeft' || e.code === 'MetaRight' || e.metaKey) {
+          setSwapNote('Command / Meta keys are reserved for OS shortcuts — pick another key.');
+          return;
+        }
+        const nextBindings: ControlBindings = { ...settings.bindings };
+        const oldCode = nextBindings[capturingKey];
+        const existingConflict = (Object.keys(nextBindings) as Array<keyof ControlBindings>).find(
+          (k) => k !== capturingKey && nextBindings[k] === e.code,
+        );
+
+        nextBindings[capturingKey] = e.code;
+        if (existingConflict) {
+          nextBindings[existingConflict] = oldCode;
+          const conflictLabel =
+            BINDING_LABELS.find((b) => b.key === existingConflict)?.label ?? existingConflict;
+          setSwapNote(
+            `Swapped ${formatKeyCode(e.code)} with "${conflictLabel}" (now ${formatKeyCode(oldCode)}).`,
+          );
+        } else {
+          setSwapNote(null);
+        }
+
+        onChange({ ...settings, bindings: nextBindings });
         setCapturingKey(null);
         return;
       }
-      onChange({
-        ...settings,
-        bindings: {
-          ...settings.bindings,
-          [capturingKey]: e.code,
-        },
-      });
-      setCapturingKey(null);
+
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+
+      if (e.code === 'Tab' && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
     };
+
     window.addEventListener('keydown', handleKey, { capture: true });
     return () => window.removeEventListener('keydown', handleKey, { capture: true });
-  }, [capturingKey, onChange, settings]);
+  }, [capturingKey, onChange, onClose, settings]);
 
   const applyPreset = (preset: ControlPreset) => {
+    setSwapNote(null);
     onChange({
       ...settings,
       preset,
@@ -72,16 +134,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
+        ref={dialogRef}
         className="modal-card"
         role="dialog"
         aria-modal="true"
-        aria-label="Controls and Tuning"
+        aria-labelledby="settings-modal-title"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
           <div>
-            <h2>Controls &amp; Tuning</h2>
-            <p className="modal-sub">WASD+ spatial controls adapt automatically when gravity shifts.</p>
+            <h2 id="settings-modal-title">Controls &amp; Tuning</h2>
+            <p className="modal-sub">
+              WASD+ spatial controls adapt automatically when gravity shifts.
+            </p>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close settings">
             <X size={18} />
@@ -102,6 +167,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   key={id}
                   className={`preset-btn ${settings.preset === id ? 'active' : ''}`}
+                  aria-pressed={settings.preset === id}
                   onClick={() => applyPreset(id)}
                 >
                   <span className="preset-title">{title}</span>
@@ -114,7 +180,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <section className="settings-section">
             <h3>Opposite-of-Gravity Key</h3>
             <p className="field-hint">
-              What pressing the key opposite to the fall direction does (e.g., W when falling down, A when falling right):
+              What pressing the key opposite to the fall direction does (e.g., W when falling down,
+              A when falling right):
             </p>
             <div className="segmented-row">
               {(
@@ -127,6 +194,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   key={mode}
                   className={`seg-btn ${settings.oppositeKeyMode === mode ? 'active' : ''}`}
+                  aria-pressed={settings.oppositeKeyMode === mode}
                   onClick={() => onChange({ ...settings, oppositeKeyMode: mode })}
                 >
                   {label}
@@ -137,6 +205,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           <section className="settings-section">
             <h3>Key Bindings</h3>
+            {swapNote && (
+              <p className="swap-note" role="status">
+                {swapNote}
+              </p>
+            )}
             <div className="bindings-grid">
               {BINDING_LABELS.map(({ key, label }) => {
                 const isCapturing = capturingKey === key;
@@ -145,6 +218,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <span>{label}</span>
                     <button
                       className={`bind-btn ${isCapturing ? 'is-capturing' : ''}`}
+                      aria-label={`Bind ${label}: currently ${formatKeyCode(settings.bindings[key])}`}
                       onClick={() => setCapturingKey(isCapturing ? null : key)}
                     >
                       {isCapturing ? 'Press key…' : formatKeyCode(settings.bindings[key])}
@@ -192,7 +266,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   max={30}
                   step={2}
                   value={settings.softDropFactor}
-                  onChange={(e) => onChange({ ...settings, softDropFactor: Number(e.target.value) })}
+                  onChange={(e) =>
+                    onChange({ ...settings, softDropFactor: Number(e.target.value) })
+                  }
                 />
                 <span className="slider-val">{settings.softDropFactor}×</span>
               </label>
@@ -205,7 +281,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   max={100}
                   step={5}
                   value={Math.round(settings.volume * 100)}
-                  onChange={(e) => onChange({ ...settings, volume: Number(e.target.value) / 100 })}
+                  onChange={(e) =>
+                    onChange({ ...settings, volume: Number(e.target.value) / 100 })
+                  }
                 />
                 <span className="slider-val">{Math.round(settings.volume * 100)}%</span>
               </label>
@@ -243,12 +321,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="modal-footer">
           <button
             className="ghost-btn"
-            onClick={() =>
-              onChange({
-                ...DEFAULT_SETTINGS,
-                bindings: { ...DEFAULT_SETTINGS.bindings },
-              })
-            }
+            onClick={() => {
+              setSwapNote(null);
+              onChange(cloneDefaultSettings());
+            }}
           >
             <RotateCcw size={14} /> Reset Defaults
           </button>

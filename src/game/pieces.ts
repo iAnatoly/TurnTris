@@ -344,9 +344,9 @@ const PIECE_SPECS: readonly PieceSpec[] = [
   },
   {
     id: 'H6',
-    name: 'Twin-Bridge',
-    codename: 'H6-HEXO',
-    description: 'Rare 6-cell boss hexomino — double cradle!',
+    name: 'Trident',
+    codename: 'Y6-HEXO',
+    description: 'Rare 6-cell boss hexomino with twin prongs and stem.',
     isExotic: true,
     unlockLevel: 10,
     color: '#ff6b35',
@@ -360,34 +360,18 @@ const PIECE_SPECS: readonly PieceSpec[] = [
       [0, 1],
       [1, 1],
       [2, 1],
-      [0, 2],
-      // Wait: 6-cell H is [0,0],[2,0],[0,1],[1,1],[2,1],[0,2],[2,2] (7 cells) -> use 6-cell Crown/C6 or Asymmetric H6!
-      // Let's make H6 a crisp 6-cell Twin-Tower: [0,0],[2,0],[0,1],[1,1],[2,1],[1,2] (6 cells! Symmetric Trident/Y-Bridge!)
+      [1, 2],
     ],
   },
 ];
 
-// Clean 6-cell Trident/Crown hexomino for H6 (6 cells: symmetric & super playable!)
-const H6_CELLS: readonly CellOffset[] = [
-  [0, 0],
-  [2, 0],
-  [0, 1],
-  [1, 1],
-  [2, 1],
-  [1, 2],
-];
-
 export const PIECES: Record<PieceId, PieceDef> = Object.fromEntries(
   PIECE_SPECS.map((spec) => {
-    const cells = spec.id === 'H6' ? H6_CELLS : spec.cells;
     const def: PieceDef = {
       id: spec.id,
-      name: spec.id === 'H6' ? 'Trident' : spec.name,
-      codename: spec.id === 'H6' ? 'Y6-HEXO' : spec.codename,
-      description:
-        spec.id === 'H6'
-          ? 'Rare 6-cell boss hexomino with twin prongs and stem.'
-          : spec.description,
+      name: spec.name,
+      codename: spec.codename,
+      description: spec.description,
       isExotic: spec.isExotic,
       unlockLevel: spec.unlockLevel,
       color: spec.color,
@@ -395,8 +379,8 @@ export const PIECES: Record<PieceId, PieceDef> = Object.fromEntries(
       shadow: spec.shadow,
       glow: spec.glow,
       size: spec.size,
-      cells,
-      rotationStates: buildRotations(cells, spec.size, spec.fixed),
+      cells: spec.cells,
+      rotationStates: buildRotations(spec.cells, spec.size, spec.fixed),
     };
     return [spec.id, def];
   }),
@@ -548,19 +532,27 @@ const I_KICKS: Record<string, readonly CellOffset[]> = {
   ],
 };
 
-// Generous kicks for 5-long I5 and 180-degree flips
+// Ordered by minimal displacement, including diagonal (±2, ±1)/(±2, -2) kicks for corner & well entry
 const I5_KICKS: readonly CellOffset[] = [
   [0, 0],
   [-1, 0],
   [1, 0],
-  [-2, 0],
-  [2, 0],
   [0, -1],
-  [0, -2],
+  [0, 1],
   [-1, -1],
   [1, -1],
-  [0, 1],
+  [-1, 1],
+  [1, 1],
+  [-2, 0],
+  [2, 0],
+  [0, -2],
   [0, 2],
+  [-2, -1],
+  [2, -1],
+  [-2, 1],
+  [2, 1],
+  [-2, -2],
+  [2, -2],
 ];
 
 const FLIP_180_KICKS: readonly CellOffset[] = [
@@ -574,13 +566,31 @@ const FLIP_180_KICKS: readonly CellOffset[] = [
   [0, -2],
 ];
 
+// Includes ±1 horizontal kicks first so narrow exotics (like P) hug walls before jumping 2 cells
 const EXOTIC_FALLBACK_KICKS: readonly CellOffset[] = [
+  [-1, 0],
+  [1, 0],
   [0, -1],
   [0, 1],
+  [-1, -1],
+  [1, -1],
   [-2, 0],
   [2, 0],
   [0, -2],
 ];
+
+function dedupeKicks(kicks: readonly CellOffset[]): CellOffset[] {
+  const seen = new Set<string>();
+  const out: CellOffset[] = [];
+  for (const k of kicks) {
+    const key = `${k[0]},${k[1]}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(k);
+    }
+  }
+  return out;
+}
 
 export function getWallKicks(
   id: PieceId,
@@ -603,7 +613,7 @@ export function getWallKicks(
   }
   const base = JLSTZ_KICKS[key] ?? [[0, 0]];
   if (PIECES[id].isExotic) {
-    return [...base, ...EXOTIC_FALLBACK_KICKS];
+    return dedupeKicks([...base, ...EXOTIC_FALLBACK_KICKS]);
   }
   return base;
 }

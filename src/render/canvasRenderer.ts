@@ -4,9 +4,10 @@ import { getPieceCells, PIECES } from '../game/pieces';
 import type { ClearedCellInfo, HardDropTrail } from '../game/types';
 
 export const ARENA_SIZE = 640;
-export const CELL_SIZE = 27;
-export const BOARD_PX_W = BOARD_COLS * CELL_SIZE; // 270
-export const BOARD_PX_H = VISIBLE_ROWS * CELL_SIZE; // 540
+// 25px cells -> 250x500 well -> half-diagonal 279.5px, comfortably inside orbital ring (r=300)
+export const CELL_SIZE = 25;
+export const BOARD_PX_W = BOARD_COLS * CELL_SIZE; // 250
+export const BOARD_PX_H = VISIBLE_ROWS * CELL_SIZE; // 500
 
 interface Particle {
   x: number;
@@ -61,6 +62,14 @@ export class ArenaRenderer {
   private flashes: RowFlash[] = [];
   private callouts: FloatingCallout[] = [];
   private timeMs = 0;
+  private reducedMotion = false;
+
+  setReducedMotion(reduced: boolean): void {
+    this.reducedMotion = reduced;
+    if (reduced) {
+      this.shakeIntensity = 0;
+    }
+  }
 
   reset(angleDeg = 0): void {
     this.visualAngleDeg = angleDeg;
@@ -74,15 +83,18 @@ export class ArenaRenderer {
     this.callouts = [];
   }
 
-  triggerAngleChange(targetDeg: number): void {
+  triggerAngleChange(targetDeg: number, screenShake: boolean): void {
     this.angleStartDeg = this.visualAngleDeg;
     this.angleTargetDeg = targetDeg;
     this.angleAnimMs = 0;
-    this.addShake(7, 0, 0);
+    if (screenShake && !this.reducedMotion) {
+      this.addShake(6.5, 0, 0);
+    }
   }
 
   addShake(intensity: number, dirX = 0, dirY = 0): void {
-    this.shakeIntensity = Math.min(14, Math.max(this.shakeIntensity, intensity));
+    if (this.reducedMotion) return;
+    this.shakeIntensity = Math.min(12, Math.max(this.shakeIntensity, intensity));
     this.shakeDirX = dirX;
     this.shakeDirY = dirY;
   }
@@ -97,12 +109,11 @@ export class ArenaRenderer {
         maxLifeMs: 220,
       });
     }
-    if (screenShake) {
+    if (screenShake && !this.reducedMotion) {
       const rad = (gravityAngleDeg * Math.PI) / 180;
-      // Gravity points along (-sin(rad), cos(rad)) in screen space
       const gx = -Math.sin(rad);
       const gy = Math.cos(rad);
-      this.addShake(Math.min(7, 2.2 + trail.distance * 0.25), gx, gy);
+      this.addShake(Math.min(6.5, 2.0 + trail.distance * 0.24), gx, gy);
     }
   }
 
@@ -124,27 +135,29 @@ export class ArenaRenderer {
       });
     }
 
-    for (const c of clearedCells) {
-      const visibleRow = c.y - BUFFER_ROWS;
-      if (visibleRow < 0) continue;
-      const bx = -BOARD_PX_W / 2 + (c.x + 0.5) * CELL_SIZE;
-      const by = -BOARD_PX_H / 2 + (visibleRow + 0.5) * CELL_SIZE;
-      const count = c.isExotic ? 5 : 3;
-      for (let i = 0; i < count; i++) {
-        const angle = Math.random() * Math.PI * 2;
-        const speed = 70 + Math.random() * 210;
-        this.particles.push({
-          x: bx,
-          y: by,
-          vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed,
-          size: c.isExotic ? 5.5 : 4,
-          color: c.color,
-          alpha: 1,
-          lifeMs: 520 + Math.random() * 280,
-          maxLifeMs: 800,
-          isExotic: c.isExotic,
-        });
+    if (!this.reducedMotion) {
+      for (const c of clearedCells) {
+        const visibleRow = c.y - BUFFER_ROWS;
+        if (visibleRow < 0) continue;
+        const bx = -BOARD_PX_W / 2 + (c.x + 0.5) * CELL_SIZE;
+        const by = -BOARD_PX_H / 2 + (visibleRow + 0.5) * CELL_SIZE;
+        const count = c.isExotic ? 5 : 3;
+        for (let i = 0; i < count; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const speed = 70 + Math.random() * 200;
+          this.particles.push({
+            x: bx,
+            y: by,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed,
+            size: c.isExotic ? 5 : 3.8,
+            color: c.color,
+            alpha: 1,
+            lifeMs: 500 + Math.random() * 260,
+            maxLifeMs: 760,
+            isExotic: c.isExotic,
+          });
+        }
       }
     }
 
@@ -157,28 +170,36 @@ export class ArenaRenderer {
       maxLifeMs: 1250,
     });
 
-    if (screenShake && rows.length > 0) {
-      this.addShake(rows.length >= 4 ? 10 : 3 + rows.length * 1.4, 0, 0);
+    if (screenShake && !this.reducedMotion && rows.length > 0) {
+      this.addShake(rows.length >= 4 ? 9 : 2.8 + rows.length * 1.3, 0, 0);
     }
   }
 
   private easeOutBack(t: number): number {
-    const c1 = 1.25;
+    if (this.reducedMotion) {
+      // Smooth cubic ease-out without spring overshoot
+      return 1 - Math.pow(1 - t, 3);
+    }
+    const c1 = 1.2;
     const c3 = c1 + 1;
     return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
   }
 
-  update(dtMs: number, engine: TurnTrisEngine): void {
-    const clamped = Math.min(dtMs, 64);
+  update(dtMs: number, engine: TurnTrisEngine, screenShake: boolean): void {
+    // Freeze animations while paused so timers, particles, and rotation stay intact
+    if (engine.status === 'paused') return;
+
+    const clamped = Math.max(0, Math.min(dtMs, 64));
     this.timeMs += clamped;
 
     if (this.angleTargetDeg !== engine.targetAngleDeg) {
-      this.triggerAngleChange(engine.targetAngleDeg);
+      this.triggerAngleChange(engine.targetAngleDeg, screenShake);
     }
 
-    if (this.angleAnimMs < this.angleAnimDurationMs) {
-      this.angleAnimMs = Math.min(this.angleAnimDurationMs, this.angleAnimMs + clamped);
-      const t = this.angleAnimMs / this.angleAnimDurationMs;
+    const animDur = this.reducedMotion ? 260 : this.angleAnimDurationMs;
+    if (this.angleAnimMs < animDur) {
+      this.angleAnimMs = Math.min(animDur, this.angleAnimMs + clamped);
+      const t = this.angleAnimMs / animDur;
       const eased = this.easeOutBack(t);
       this.visualAngleDeg = this.angleStartDeg + (this.angleTargetDeg - this.angleStartDeg) * eased;
     } else {
@@ -201,7 +222,7 @@ export class ArenaRenderer {
       }
       p.x += p.vx * dtSec;
       p.y += p.vy * dtSec;
-      p.vy += 320 * dtSec; // falls toward board floor
+      p.vy += 320 * dtSec;
       p.alpha = Math.max(0, p.lifeMs / p.maxLifeMs);
     }
 
@@ -229,23 +250,24 @@ export class ArenaRenderer {
     ctx.save();
     ctx.clearRect(0, 0, ARENA_SIZE, ARENA_SIZE);
 
-    // Subtle gyroscopic orbital ring in the background
     this.drawOrbitalChamber(ctx, cx, cy, theme.accent, theme.bgTint, engine.gravityDir);
 
-    // Apply micro-shake offset
     let sx = 0;
     let sy = 0;
-    if (this.shakeIntensity > 0) {
+    if (this.shakeIntensity > 0 && !this.reducedMotion) {
       if (this.shakeDirX !== 0 || this.shakeDirY !== 0) {
-        sx = this.shakeDirX * this.shakeIntensity + (Math.random() - 0.5) * this.shakeIntensity * 0.4;
-        sy = this.shakeDirY * this.shakeIntensity + (Math.random() - 0.5) * this.shakeIntensity * 0.4;
+        sx =
+          this.shakeDirX * this.shakeIntensity +
+          (Math.random() - 0.5) * this.shakeIntensity * 0.35;
+        sy =
+          this.shakeDirY * this.shakeIntensity +
+          (Math.random() - 0.5) * this.shakeIntensity * 0.35;
       } else {
-        sx = (Math.random() - 0.5) * this.shakeIntensity * 1.4;
-        sy = (Math.random() - 0.5) * this.shakeIntensity * 1.4;
+        sx = (Math.random() - 0.5) * this.shakeIntensity * 1.3;
+        sy = (Math.random() - 0.5) * this.shakeIntensity * 1.3;
       }
     }
 
-    // Rotate canvas into board space
     ctx.save();
     ctx.translate(cx + sx, cy + sy);
     ctx.rotate((this.visualAngleDeg * Math.PI) / 180);
@@ -256,18 +278,17 @@ export class ArenaRenderer {
     // Playfield backdrop + outer glow
     ctx.save();
     ctx.shadowColor = theme.accentGlow;
-    ctx.shadowBlur = 24;
+    ctx.shadowBlur = 18;
     ctx.fillStyle = '#090e1a';
     this.roundRect(ctx, left - 4, top - 4, BOARD_PX_W + 8, BOARD_PX_H + 8, 12);
     ctx.fill();
     ctx.restore();
 
-    // Inner well clip
+    // Inner well clip for grid, streamlines, beams, settled blocks, ghost, flashes
     ctx.save();
     this.roundRect(ctx, left, top, BOARD_PX_W, BOARD_PX_H, 8);
     ctx.clip();
 
-    // Well gradient
     const bgGrad = ctx.createLinearGradient(0, top, 0, top + BOARD_PX_H);
     bgGrad.addColorStop(0, '#0a1020');
     bgGrad.addColorStop(0.65, '#070b15');
@@ -275,7 +296,6 @@ export class ArenaRenderer {
     ctx.fillStyle = bgGrad;
     ctx.fillRect(left, top, BOARD_PX_W, BOARD_PX_H);
 
-    // Animated drifting gravity chevrons in background
     this.drawGravityStreamlines(ctx, left, top, theme.accent);
 
     // Subtle cell grid
@@ -297,9 +317,9 @@ export class ArenaRenderer {
     // Danger pulse near spawn edge
     const danger = engine.getDangerLevel();
     if (danger > 0 && engine.status === 'playing') {
-      const pulse = 0.5 + 0.5 * Math.sin(this.timeMs * 0.01);
+      const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(this.timeMs * 0.01);
       const dangerGrad = ctx.createLinearGradient(0, top, 0, top + CELL_SIZE * 5);
-      dangerGrad.addColorStop(0, `rgba(244, 63, 94, ${danger * (0.22 + pulse * 0.22)})`);
+      dangerGrad.addColorStop(0, `rgba(244, 63, 94, ${danger * (0.2 + pulse * 0.2)})`);
       dangerGrad.addColorStop(1, 'rgba(244, 63, 94, 0)');
       ctx.fillStyle = dangerGrad;
       ctx.fillRect(left, top, BOARD_PX_W, CELL_SIZE * 5);
@@ -363,29 +383,6 @@ export class ArenaRenderer {
       }
     }
 
-    // Active falling piece
-    if (engine.active && engine.status !== 'gameover') {
-      const def = PIECES[engine.active.id];
-      const cells = getPieceCells(engine.active.id, engine.active.rotation);
-      const lockProgress = engine.getLockProgress();
-      for (const [ox, oy] of cells) {
-        const bx = engine.active.x + ox;
-        const by = engine.active.y + oy - BUFFER_ROWS;
-        if (by < -1 || by >= VISIBLE_ROWS) continue;
-        this.drawBlock(
-          ctx,
-          left + bx * CELL_SIZE,
-          top + by * CELL_SIZE,
-          CELL_SIZE,
-          def.color,
-          def.highlight,
-          def.shadow,
-          def.isExotic,
-          lockProgress,
-        );
-      }
-    }
-
     // Row clear flashes
     for (const flash of this.flashes) {
       const alpha = flash.lifeMs / flash.maxLifeMs;
@@ -409,7 +406,42 @@ export class ArenaRenderer {
     ctx.fillStyle = theme.accent;
     ctx.fillRect(left, top + BOARD_PX_H - 4, BOARD_PX_W, 4);
 
-    // Particles (in board space)
+    ctx.restore(); // end well clip
+
+    // Active falling piece drawn outside inner clip so spawn buffer rows fade in visibly
+    if (engine.active && engine.status !== 'gameover') {
+      const def = PIECES[engine.active.id];
+      const cells = getPieceCells(engine.active.id, engine.active.rotation);
+      const lockProgress = engine.getLockProgress();
+      for (const [ox, oy] of cells) {
+        const bx = engine.active.x + ox;
+        const by = engine.active.y + oy - BUFFER_ROWS;
+        if (by < -2 || by >= VISIBLE_ROWS) continue;
+        const spawnAlpha = by < 0 ? Math.max(0.32, 1 + by * 0.32) : 1;
+        ctx.save();
+        ctx.globalAlpha = spawnAlpha;
+        this.drawBlock(
+          ctx,
+          left + bx * CELL_SIZE,
+          top + by * CELL_SIZE,
+          CELL_SIZE,
+          def.color,
+          def.highlight,
+          def.shadow,
+          def.isExotic,
+          lockProgress,
+        );
+        ctx.restore();
+      }
+    }
+
+    // Crisp outer border around well
+    ctx.strokeStyle = this.hexWithAlpha(theme.accent, 0.55);
+    ctx.lineWidth = 2;
+    this.roundRect(ctx, left - 1, top - 1, BOARD_PX_W + 2, BOARD_PX_H + 2, 9);
+    ctx.stroke();
+
+    // Particles rendered outside well clip so shards fly freely across edges
     for (const p of this.particles) {
       ctx.save();
       ctx.globalAlpha = p.alpha;
@@ -424,21 +456,13 @@ export class ArenaRenderer {
       ctx.restore();
     }
 
-    ctx.restore(); // end well clip
-
-    // Crisp outer border around well
-    ctx.strokeStyle = this.hexWithAlpha(theme.accent, 0.55);
-    ctx.lineWidth = 2;
-    this.roundRect(ctx, left - 1, top - 1, BOARD_PX_W + 2, BOARD_PX_H + 2, 9);
-    ctx.stroke();
-
-    // Small floor directional arrow badge on outside of floor rail
+    // Floor directional arrow badge
     this.drawFloorArrow(ctx, 0, top + BOARD_PX_H + 14, theme.accent);
 
     ctx.restore(); // end board rotation
 
-    // Screen-space upright floating callouts (TETRIS!, PENTATRIS!!, T-SPIN!)
-    this.drawCallouts(ctx, cx, cy);
+    // Screen-space upright floating callouts (offset above center if shift banner is showing)
+    this.drawCallouts(ctx, cx, cy, engine.shiftBanner !== null);
 
     ctx.restore();
   }
@@ -451,18 +475,16 @@ export class ArenaRenderer {
     bgTint: string,
     gravityDir: string,
   ): void {
-    const radius = ARENA_SIZE * 0.47;
+    const radius = ARENA_SIZE * 0.468;
 
-    // Soft radial aura
     const aura = ctx.createRadialGradient(cx, cy, 40, cx, cy, radius);
     aura.addColorStop(0, bgTint);
     aura.addColorStop(1, 'rgba(7, 9, 15, 0)');
     ctx.fillStyle = aura;
     ctx.fillRect(0, 0, ARENA_SIZE, ARENA_SIZE);
 
-    // Outer dashed orbital ring
     ctx.save();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.13)';
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
     ctx.lineWidth = 1.5;
     ctx.setLineDash([4, 8]);
     ctx.beginPath();
@@ -470,7 +492,6 @@ export class ArenaRenderer {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Active gravity arc highlight on outer ring
     const dirAngles: Record<string, number> = {
       DOWN: Math.PI / 2,
       LEFT: Math.PI,
@@ -487,20 +508,19 @@ export class ArenaRenderer {
     ctx.stroke();
     ctx.restore();
 
-    // Cardinal direction markers
     const markers: Array<{ label: string; dir: string; x: number; y: number }> = [
-      { label: '↑', dir: 'UP', x: cx, y: 15 },
-      { label: '↓', dir: 'DOWN', x: cx, y: ARENA_SIZE - 15 },
-      { label: '←', dir: 'LEFT', x: 15, y: cy },
-      { label: '→', dir: 'RIGHT', x: ARENA_SIZE - 15, y: cy },
+      { label: '↑', dir: 'UP', x: cx, y: 14 },
+      { label: '↓', dir: 'DOWN', x: cx, y: ARENA_SIZE - 14 },
+      { label: '←', dir: 'LEFT', x: 14, y: cy },
+      { label: '→', dir: 'RIGHT', x: ARENA_SIZE - 14, y: cy },
     ];
     ctx.save();
-    ctx.font = '700 13px "JetBrains Mono", monospace';
+    ctx.font = '700 13px "JetBrains Mono", ui-monospace, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (const m of markers) {
       const isActive = m.dir === gravityDir;
-      ctx.fillStyle = isActive ? accent : 'rgba(148, 163, 184, 0.32)';
+      ctx.fillStyle = isActive ? accent : 'rgba(148, 163, 184, 0.4)';
       ctx.fillText(m.label, m.x, m.y);
     }
     ctx.restore();
@@ -512,8 +532,8 @@ export class ArenaRenderer {
     top: number,
     accent: string,
   ): void {
-    const spacing = 90;
-    const offset = ((this.timeMs * 0.04) % spacing);
+    const spacing = 86;
+    const offset = this.reducedMotion ? 0 : (this.timeMs * 0.04) % spacing;
     ctx.save();
     ctx.strokeStyle = this.hexWithAlpha(accent, 0.09);
     ctx.lineWidth = 1.5;
@@ -521,9 +541,9 @@ export class ArenaRenderer {
       for (let col = 0; col < 3; col++) {
         const cx = left + (col + 0.5) * (BOARD_PX_W / 3);
         ctx.beginPath();
-        ctx.moveTo(cx - 10, y - 5);
-        ctx.lineTo(cx, y + 4);
-        ctx.lineTo(cx + 10, y - 5);
+        ctx.moveTo(cx - 9, y - 4.5);
+        ctx.lineTo(cx, y + 3.5);
+        ctx.lineTo(cx + 9, y - 4.5);
         ctx.stroke();
       }
     }
@@ -536,9 +556,9 @@ export class ArenaRenderer {
     ctx.shadowColor = color;
     ctx.shadowBlur = 10;
     ctx.beginPath();
-    ctx.moveTo(x - 10, y - 4);
-    ctx.lineTo(x + 10, y - 4);
-    ctx.lineTo(x, y + 6);
+    ctx.moveTo(x - 9, y - 4);
+    ctx.lineTo(x + 9, y - 4);
+    ctx.lineTo(x, y + 5.5);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
@@ -555,56 +575,52 @@ export class ArenaRenderer {
     isExotic: boolean,
     lockProgress: number,
   ): void {
-    const pad = 1.25;
+    const pad = 1.2;
     const bx = x + pad;
     const by = y + pad;
     const bs = size - pad * 2;
 
-    // Base fill
     ctx.fillStyle = color;
-    this.roundRect(ctx, bx, by, bs, bs, 4);
+    this.roundRect(ctx, bx, by, bs, bs, 3.8);
     ctx.fill();
 
-    // Top-left bevel sheen
+    ctx.save();
     ctx.fillStyle = highlight;
-    ctx.globalAlpha = 0.55;
-    ctx.fillRect(bx + 2, by + 1.5, bs - 4, 3);
-    ctx.fillRect(bx + 1.5, by + 2, 2.5, bs - 4);
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = ctx.globalAlpha * 0.55;
+    ctx.fillRect(bx + 2, by + 1.5, bs - 4, 2.8);
+    ctx.fillRect(bx + 1.5, by + 2, 2.4, bs - 4);
+    ctx.restore();
 
-    // Bottom-right depth bevel
+    ctx.save();
     ctx.fillStyle = shadow;
-    ctx.globalAlpha = 0.65;
-    ctx.fillRect(bx + 2, by + bs - 4, bs - 4, 3);
-    ctx.fillRect(bx + bs - 4, by + 2, 3, bs - 4);
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = ctx.globalAlpha * 0.65;
+    ctx.fillRect(bx + 2, by + bs - 3.8, bs - 4, 2.8);
+    ctx.fillRect(bx + bs - 3.8, by + 2, 2.8, bs - 4);
+    ctx.restore();
 
-    // Inner glassy core
     ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
-    ctx.fillRect(bx + 5, by + 5, bs - 10, bs - 10);
+    ctx.fillRect(bx + 4.5, by + 4.5, bs - 9, bs - 9);
 
-    // Exotic crystalline diamond signature
     if (isExotic) {
       const m = bs / 2;
       ctx.save();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
-      ctx.lineWidth = 1.3;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+      ctx.lineWidth = 1.25;
       ctx.beginPath();
-      ctx.moveTo(bx + m, by + 5);
-      ctx.lineTo(bx + bs - 5, by + m);
-      ctx.lineTo(bx + m, by + bs - 5);
-      ctx.lineTo(bx + 5, by + m);
+      ctx.moveTo(bx + m, by + 4.5);
+      ctx.lineTo(bx + bs - 4.5, by + m);
+      ctx.lineTo(bx + m, by + bs - 4.5);
+      ctx.lineTo(bx + 4.5, by + m);
       ctx.closePath();
       ctx.stroke();
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
       ctx.fill();
       ctx.restore();
     }
 
-    // Lock delay warning flash
     if (lockProgress > 0.05) {
       ctx.fillStyle = `rgba(255, 255, 255, ${lockProgress * 0.42})`;
-      this.roundRect(ctx, bx, by, bs, bs, 4);
+      this.roundRect(ctx, bx, by, bs, bs, 3.8);
       ctx.fill();
     }
   }
@@ -617,47 +633,53 @@ export class ArenaRenderer {
     color: string,
     isExotic: boolean,
   ): void {
-    const pad = 2.5;
+    const pad = 2.4;
     const bx = x + pad;
     const by = y + pad;
     const bs = size - pad * 2;
 
     ctx.save();
     ctx.fillStyle = this.hexWithAlpha(color, isExotic ? 0.16 : 0.11);
-    this.roundRect(ctx, bx, by, bs, bs, 3.5);
+    this.roundRect(ctx, bx, by, bs, bs, 3.2);
     ctx.fill();
 
-    ctx.strokeStyle = this.hexWithAlpha(color, isExotic ? 0.8 : 0.62);
+    ctx.strokeStyle = this.hexWithAlpha(color, isExotic ? 0.82 : 0.62);
     ctx.lineWidth = 1.5;
     if (isExotic) ctx.setLineDash([3, 2]);
-    this.roundRect(ctx, bx, by, bs, bs, 3.5);
+    this.roundRect(ctx, bx, by, bs, bs, 3.2);
     ctx.stroke();
     ctx.restore();
   }
 
-  private drawCallouts(ctx: CanvasRenderingContext2D, cx: number, cy: number): void {
+  private drawCallouts(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    shiftBannerActive: boolean,
+  ): void {
+    const baseY = shiftBannerActive ? cy - 130 : cy - 42;
     for (const c of this.callouts) {
       const t = 1 - c.lifeMs / c.maxLifeMs;
       const alpha = t < 0.15 ? t / 0.15 : t > 0.72 ? (1 - t) / 0.28 : 1;
-      const y = cy - 40 - t * 52;
+      const y = baseY - t * (this.reducedMotion ? 16 : 48);
 
       ctx.save();
       ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
-      ctx.font = '800 24px "Space Grotesk", sans-serif';
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+      ctx.font = '800 24px "Space Grotesk", system-ui, sans-serif';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.88)';
       ctx.shadowBlur = 12;
       ctx.fillStyle = c.color;
       ctx.fillText(c.title, cx, y);
 
-      ctx.font = '700 14px "JetBrains Mono", monospace';
+      ctx.font = '700 14px "JetBrains Mono", ui-monospace, monospace';
       ctx.fillStyle = '#f8fafc';
       ctx.fillText(c.pointsText, cx, y + 23);
 
       if (c.subtitle) {
-        ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
         ctx.fillStyle = '#38bdf8';
         ctx.fillText(c.subtitle, cx, y + 40);
       }

@@ -1,9 +1,25 @@
 {
   "name": "turntris",
   "version": "1.0.0",
-  "private": true,
   "type": "module",
-  "description": "TurnTris (TT) — Gravity-shifting Tetris with rotating fall directions and exotic level-up polyominoes",
+  "license": "MIT",
+  "description": "TurnTris (TT) — Gravity-shifting Tetris with 90°/180° fall rotation on level-up and exotic polyominoes",
+  "homepage": "https://toly.dev/tt/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/iAnatoly/TurnTris.git"
+  },
+  "keywords": [
+    "tetris",
+    "game",
+    "typescript",
+    "canvas",
+    "polyomino",
+    "gravity"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -11,9 +27,11 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "deploy": "npm run build && rsync -avz --delete dist/ ora-srv:/var/www/toly.dev/tt/"
+    "deploy": "npm run build && rsync -avz --delay-updates --delete-delay dist/ \"${DEPLOY_TARGET:?Set DEPLOY_TARGET (e.g. user@host:/var/www/toly.dev/tt/)}\""
   },
   "dependencies": {
+    "@fontsource/jetbrains-mono": "^5.2.8",
+    "@fontsource/space-grotesk": "^5.2.8",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

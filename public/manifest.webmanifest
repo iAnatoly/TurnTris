@@ -1,0 +1,17 @@
+{
+  "name": "TurnTris — Gravity-Shifting Tetris",
+  "short_name": "TurnTris",
+  "description": "Tetris reimagined: gravity rotates 90° or 180° on level-up and rare complex polyominoes unlock as you climb.",
+  "start_url": "/tt/",
+  "scope": "/tt/",
+  "display": "standalone",
+  "background_color": "#060911",
+  "theme_color": "#060911",
+  "icons": [
+    {
+      "src": "/tt/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
