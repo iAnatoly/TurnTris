@@ -25,7 +25,8 @@ export class PieceBag {
     this.rng = rng;
   }
 
-  reset(): void {
+  reset(rng?: () => number): void {
+    if (rng) this.rng = rng;
     this.classicBag = [];
     this.exoticCooldown = 0;
     this.lastExoticId = null;

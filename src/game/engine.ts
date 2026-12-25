@@ -142,9 +142,12 @@ export class TurnTrisEngine {
     }
   }
 
-  start(): void {
+  start(rng?: () => number): void {
+    if (rng) {
+      this.rng = rng;
+    }
     this.board = this.createEmptyBoard();
-    this.bag.reset();
+    this.bag.reset(this.rng);
     this.holdPiece = null;
     this.holdUsed = false;
     this.nextQueue = [];

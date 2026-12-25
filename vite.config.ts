@@ -7,9 +7,15 @@ export default defineConfig(({ command, isPreview }) => ({
   server: {
     port: 5174,
     host: '127.0.0.1',
+    proxy: {
+      '/tt/api': {
+        target: 'http://127.0.0.1:3010',
+        changeOrigin: false,
+      },
+    },
   },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'server/**/*.test.ts'],
   },
 }));

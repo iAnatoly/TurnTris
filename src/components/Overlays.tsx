@@ -1,7 +1,12 @@
-import React from 'react';
-import { Play, RotateCcw, Settings, Sparkles, Trophy } from 'lucide-react';
+import React, { useState } from 'react';
+import { CheckCircle2, Play, RotateCcw, Send, Settings, Sparkles, Trophy } from 'lucide-react';
+import {
+  isRankedEligible,
+  type SubmitScoreResponse,
+} from '../api/scoreboard';
 import { LINES_PER_LEVEL, MAX_START_LEVEL } from '../game/engine';
 import { formatShiftLabel, GRAVITY_THEMES } from '../game/gravity';
+import { HANDLE_MAX_LEN, validateHandle } from '../game/handle';
 import { PIECES } from '../game/pieces';
 import { formatKeyCode } from '../game/settings';
 import type {
@@ -47,18 +52,23 @@ export const ShiftBannerOverlay: React.FC<{ banner: GravityShiftBanner }> = ({ b
 
 interface StartOverlayProps {
   settings: GameSettings;
+  starting: boolean;
   onUpdateSettings: (updater: (prev: GameSettings) => GameSettings) => void;
   onStart: () => void;
   onOpenSettings: () => void;
+  onOpenScoreboard: () => void;
 }
 
 export const StartOverlay: React.FC<StartOverlayProps> = ({
   settings,
+  starting,
   onUpdateSettings,
   onStart,
   onOpenSettings,
+  onOpenScoreboard,
 }) => {
   const b = settings.bindings;
+  const ranked = isRankedEligible(settings);
   const presetLabel =
     settings.preset === 'arrows_spatial'
       ? 'Arrows+'
@@ -129,15 +139,27 @@ export const StartOverlay: React.FC<StartOverlayProps> = ({
               Exotic Pieces: {settings.exoticPiecesEnabled ? 'ON' : 'OFF'}
             </button>
           </div>
+
+          <div className={`ranked-status-pill ${ranked ? 'is-ranked' : 'is-custom'}`}>
+            {ranked
+              ? 'RANKED · Eligible for Global Scoreboard'
+              : 'CUSTOM MODE · Local Scores Only (L1 + Shifts + Exotics for Ranked)'}
+          </div>
         </div>
 
         <div className="start-actions">
-          <button className="primary-btn btn-lg" onClick={onStart}>
-            <Play size={18} fill="currentColor" aria-hidden="true" /> PLAY NOW
+          <button className="primary-btn btn-lg" onClick={onStart} disabled={starting}>
+            <Play size={18} fill="currentColor" aria-hidden="true" />{' '}
+            {starting ? 'STARTING…' : 'PLAY NOW'}
           </button>
-          <button className="ghost-btn" onClick={onOpenSettings}>
-            <Settings size={15} aria-hidden="true" /> Controls ({presetLabel})
-          </button>
+          <div className="start-secondary-row">
+            <button className="ghost-btn" onClick={onOpenScoreboard}>
+              <Trophy size={15} aria-hidden="true" /> Scoreboard
+            </button>
+            <button className="ghost-btn" onClick={onOpenSettings}>
+              <Settings size={15} aria-hidden="true" /> {presetLabel}
+            </button>
+          </div>
         </div>
 
         <div className="controls-teaser">
@@ -202,10 +224,19 @@ export const PauseOverlay: React.FC<PauseOverlayProps> = ({
   );
 };
 
+export type RankedRunMode = 'ranked' | 'custom' | 'offline';
+
 interface GameOverOverlayProps {
   stats: RunStats;
   highScores: HighScoreEntry[];
   newHighScore: boolean;
+  rankedMode: RankedRunMode;
+  initialHandle: string;
+  submitting: boolean;
+  submitError: string | null;
+  submitResult: SubmitScoreResponse | null;
+  onSubmitGlobal: (handle: string) => void;
+  onOpenScoreboard: () => void;
   onPlayAgain: () => void;
 }
 
@@ -213,65 +244,149 @@ export const GameOverOverlay: React.FC<GameOverOverlayProps> = ({
   stats,
   highScores,
   newHighScore,
+  rankedMode,
+  initialHandle,
+  submitting,
+  submitError,
+  submitResult,
+  onSubmitGlobal,
+  onOpenScoreboard,
   onPlayAgain,
-}) => (
-  <div className="arena-overlay">
-    <div className="overlay-card gameover-card">
-      {newHighScore && (
-        <div className="record-badge">
-          <Trophy size={14} aria-hidden="true" /> NEW HIGH SCORE!
-        </div>
-      )}
-      <h2>GAME OVER</h2>
-      <div className="final-score">{stats.score.toLocaleString()}</div>
+}) => {
+  const [handle, setHandle] = useState(initialHandle);
+  const [localValidationError, setLocalValidationError] = useState<string | null>(null);
 
-      <div className="summary-grid">
-        <div>
-          <span>LEVEL</span>
-          <strong>{stats.level}</strong>
-        </div>
-        <div>
-          <span>LINES</span>
-          <strong>{stats.lines}</strong>
-        </div>
-        <div>
-          <span>SHIFTS</span>
-          <strong>{stats.gravityShifts}</strong>
-        </div>
-        <div>
-          <span>EXOTICS</span>
-          <strong>{stats.exoticsPlaced}</strong>
-        </div>
-        <div>
-          <span>MAX COMBO</span>
-          <strong>{stats.maxCombo > 0 ? `×${stats.maxCombo + 1}` : '—'}</strong>
-        </div>
-        <div>
-          <span>TIME</span>
-          <strong>{formatDuration(stats.elapsedMs)}</strong>
-        </div>
-      </div>
+  const canSubmit = rankedMode === 'ranked' && stats.score > 0 && !submitResult;
 
-      {highScores.length > 0 && (
-        <div className="leaderboard">
-          <div className="leaderboard-title">TOP SCORES</div>
-          {highScores.slice(0, 4).map((entry, idx) => (
-            <div key={entry.id} className="lb-row">
-              <span className="lb-rank">#{idx + 1}</span>
-              <span className="lb-score">{entry.score.toLocaleString()}</span>
-              <span className="lb-meta">
-                L{entry.level} · {entry.lines}L · {entry.gravityShifts}↻
+  const handleSubmitForm = (e: React.FormEvent) => {
+    e.preventDefault();
+    const check = validateHandle(handle);
+    if (!check.valid) {
+      setLocalValidationError(check.error ?? 'Invalid handle.');
+      return;
+    }
+    setLocalValidationError(null);
+    onSubmitGlobal(check.normalized);
+  };
+
+  return (
+    <div className="arena-overlay">
+      <div className="overlay-card gameover-card">
+        {newHighScore && (
+          <div className="record-badge">
+            <Trophy size={14} aria-hidden="true" /> NEW PERSONAL BEST!
+          </div>
+        )}
+        <h2>GAME OVER</h2>
+        <div className="final-score">{stats.score.toLocaleString()}</div>
+
+        <div className="summary-grid">
+          <div>
+            <span>LEVEL</span>
+            <strong>{stats.level}</strong>
+          </div>
+          <div>
+            <span>LINES</span>
+            <strong>{stats.lines}</strong>
+          </div>
+          <div>
+            <span>SHIFTS</span>
+            <strong>{stats.gravityShifts}</strong>
+          </div>
+          <div>
+            <span>EXOTICS</span>
+            <strong>{stats.exoticsPlaced}</strong>
+          </div>
+          <div>
+            <span>MAX COMBO</span>
+            <strong>{stats.maxCombo > 0 ? `×${stats.maxCombo + 1}` : '—'}</strong>
+          </div>
+          <div>
+            <span>TIME</span>
+            <strong>{formatDuration(stats.elapsedMs)}</strong>
+          </div>
+        </div>
+
+        {/* GLOBAL SCOREBOARD SUBMISSION / VERIFIED RANK */}
+        {submitResult ? (
+          <div className="submit-verified-box" role="status">
+            <div className="submit-verified-head">
+              <CheckCircle2 size={16} aria-hidden="true" />
+              <span>REPLAY VERIFIED · {submitResult.entry.handle}</span>
+            </div>
+            <div className="submit-verified-ranks">
+              <span>
+                All-Time: <strong>#{submitResult.rankAllTime}</strong> / {submitResult.totalAllTime}
+              </span>
+              <span>
+                This Week: <strong>#{submitResult.rankWeekly}</strong> / {submitResult.totalWeekly}
               </span>
             </div>
-          ))}
-        </div>
-      )}
+          </div>
+        ) : canSubmit ? (
+          <form className="submit-score-form" onSubmit={handleSubmitForm}>
+            <label className="submit-label" htmlFor="arcade-handle-input">
+              SUBMIT TO GLOBAL SCOREBOARD
+            </label>
+            <div className="submit-input-row">
+              <input
+                id="arcade-handle-input"
+                type="text"
+                value={handle}
+                maxLength={HANDLE_MAX_LEN}
+                placeholder="Arcade handle (2–16)"
+                autoComplete="nickname"
+                disabled={submitting}
+                onChange={(e) => {
+                  setHandle(e.target.value);
+                  if (localValidationError) setLocalValidationError(null);
+                }}
+              />
+              <button type="submit" className="primary-btn submit-btn" disabled={submitting}>
+                <Send size={14} aria-hidden="true" />
+                {submitting ? 'Verifying…' : 'Post'}
+              </button>
+            </div>
+            {(localValidationError || submitError) && (
+              <div className="submit-error" role="alert">
+                {localValidationError ?? submitError}
+              </div>
+            )}
+          </form>
+        ) : (
+          <div className="unranked-note">
+            {rankedMode === 'custom'
+              ? 'Custom mode run — saved locally (use L1 + Shifts + Exotics for Ranked)'
+              : rankedMode === 'offline'
+                ? 'Scoreboard offline — saved locally'
+                : 'Score > 0 required to post globally'}
+          </div>
+        )}
 
-      <div className="start-actions">
-        <button className="primary-btn btn-lg" onClick={onPlayAgain}>
-          <RotateCcw size={16} aria-hidden="true" /> PLAY AGAIN
-        </button>
+        {highScores.length > 0 && (
+          <div className="leaderboard">
+            <div className="leaderboard-title">LOCAL PERSONAL BESTS</div>
+            {highScores.slice(0, 3).map((entry, idx) => (
+              <div key={entry.id} className="lb-row">
+                <span className="lb-rank">#{idx + 1}</span>
+                <span className="lb-score">{entry.score.toLocaleString()}</span>
+                <span className="lb-meta">
+                  L{entry.level} · {entry.lines}L · {entry.gravityShifts}↻
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="start-actions">
+          <button className="primary-btn btn-lg" onClick={onPlayAgain}>
+            <RotateCcw size={16} aria-hidden="true" /> PLAY AGAIN
+          </button>
+          <button className="ghost-btn" onClick={onOpenScoreboard}>
+            <Trophy size={15} aria-hidden="true" /> Global Scoreboard
+          </button>
+        </div>
       </div>
     </div>
-  </div>
-);
+  );
+};

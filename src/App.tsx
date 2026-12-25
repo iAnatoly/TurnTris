@@ -1,5 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Pause, Play, RotateCcw, Settings, Volume2, VolumeX } from 'lucide-react';
+import { Pause, Play, RotateCcw, Settings, Trophy, Volume2, VolumeX } from 'lucide-react';
+import {
+  getOrCreateClientId,
+  isRankedEligible,
+  loadSavedHandle,
+  saveHandle,
+  startRankedRun,
+  submitRankedScore,
+  type RankedRunSession,
+  type SubmitScoreResponse,
+} from './api/scoreboard';
 import { SoundEngine } from './audio/synth';
 import { ExoticCodex } from './components/ExoticCodex';
 import { GravityCompass } from './components/GravityCompass';
@@ -8,17 +18,30 @@ import {
   PauseOverlay,
   ShiftBannerOverlay,
   StartOverlay,
+  type RankedRunMode,
 } from './components/Overlays';
 import { PiecePreview } from './components/PiecePreview';
+import { ScoreboardModal } from './components/ScoreboardModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TouchControls } from './components/TouchControls';
-import { LINES_PER_LEVEL, TurnTrisEngine } from './game/engine';
+import { getGravityIntervalMs, LINES_PER_LEVEL, TurnTrisEngine } from './game/engine';
 import {
   GRAVITY_THEMES,
   mapBoardRelativeDirToAction,
   mapScreenDirToBoardAction,
 } from './game/gravity';
 import { PIECES } from './game/pieces';
+import {
+  applyReplayAction,
+  createSeededRng,
+  FIXED_STEP_MS,
+  gameActionToReplayCode,
+  MAX_ACTIONS_PER_TICK,
+  MAX_REPLAY_INPUTS,
+  REPLAY_ACTION,
+  type ReplayActionCode,
+  type ReplayInputTuple,
+} from './game/replay';
 import {
   formatKeyCode,
   loadHighScores,
@@ -70,7 +93,17 @@ function captureHud(engine: TurnTrisEngine): HudSnapshot {
 export const App: React.FC = () => {
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
   const [highScores, setHighScores] = useState<HighScoreEntry[]>(() => loadHighScores());
+  const [clientId] = useState<string>(() => getOrCreateClientId());
+  const [savedHandle, setSavedHandle] = useState<string>(() => loadSavedHandle());
+
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [scoreboardOpen, setScoreboardOpen] = useState(false);
+  const [startingRun, setStartingRun] = useState(false);
+  const [rankedMode, setRankedMode] = useState<RankedRunMode>('custom');
+  const [submittingScore, setSubmittingScore] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitResult, setSubmitResult] = useState<SubmitScoreResponse | null>(null);
+
   const [newHighScore, setNewHighScore] = useState(false);
   const [instantRotate, setInstantRotate] = useState(false);
   const [canvasUnavailable, setCanvasUnavailable] = useState(false);
@@ -102,8 +135,19 @@ export const App: React.FC = () => {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
-  const settingsOpenRef = useRef(settingsOpen);
-  settingsOpenRef.current = settingsOpen;
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = settingsOpen || scoreboardOpen;
+
+  const startingRunRef = useRef(false);
+
+  // Deterministic fixed-timestep simulation & replay recording state
+  const rankedSessionRef = useRef<RankedRunSession | null>(null);
+  const replayInputsRef = useRef<ReplayInputTuple[]>([]);
+  const pendingActionsRef = useRef<ReplayActionCode[]>([]);
+  const simTickRef = useRef(0);
+  const finalTickRef = useRef(0);
+  const simAccMsRef = useRef(0);
+  const softDropAccMsRef = useRef(0);
 
   const [hud, setHud] = useState<HudSnapshot>(() => captureHud(engineRef.current!));
 
@@ -162,40 +206,99 @@ export const App: React.FC = () => {
   const clearHeldInputs = useCallback(() => {
     heldDirSourcesRef.current.clear();
     lateralDasRef.current = { dir: 0, elapsedMs: 0, repeatAccMs: 0, triggered: false };
+    softDropAccMsRef.current = 0;
+    pendingActionsRef.current = [];
     setPressedCodes((prev) => (prev.size === 0 ? prev : new Set()));
   }, []);
 
   const startGame = useCallback(() => {
-    const engine = engineRef.current!;
-    const renderer = rendererRef.current!;
-    const s = settingsRef.current;
+    if (startingRunRef.current) return;
+    startingRunRef.current = true;
+    setStartingRun(true);
 
-    soundRef.current?.unlock();
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
+    const launch = async () => {
+      const engine = engineRef.current!;
+      const renderer = rendererRef.current!;
+      const s = settingsRef.current;
 
-    // Snap compass/previews immediately to 0° on restart without unwinding multiple turns
-    const needsSnap = engine.targetAngleDeg !== 0;
-    if (needsSnap) {
-      setInstantRotate(true);
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => setInstantRotate(false));
+      soundRef.current?.unlock();
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+
+      const eligible = isRankedEligible(s);
+      let session: RankedRunSession | null = null;
+      if (eligible) {
+        session = await startRankedRun(2000);
+      }
+
+      const needsSnap = engine.targetAngleDeg !== 0;
+      if (needsSnap) {
+        setInstantRotate(true);
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => setInstantRotate(false));
+        });
+      }
+
+      rankedSessionRef.current = session;
+      replayInputsRef.current = [];
+      pendingActionsRef.current = [];
+      simTickRef.current = 0;
+      finalTickRef.current = 0;
+      simAccMsRef.current = 0;
+      softDropAccMsRef.current = 0;
+
+      setRankedMode(eligible ? (session ? 'ranked' : 'offline') : 'custom');
+      setSubmitError(null);
+      setSubmitResult(null);
+      setSubmittingScore(false);
+
+      engine.configure({
+        startLevel: s.startLevel,
+        gravityShiftEnabled: s.gravityShiftEnabled,
+        exoticPiecesEnabled: s.exoticPiecesEnabled,
       });
-    }
+      engine.start(session ? createSeededRng(session.seed) : Math.random);
+      renderer.reset(0);
+      clearHeldInputs();
+      setNewHighScore(false);
+      setSettingsOpen(false);
+      setScoreboardOpen(false);
+      syncHud();
 
-    engine.configure({
-      startLevel: s.startLevel,
-      gravityShiftEnabled: s.gravityShiftEnabled,
-      exoticPiecesEnabled: s.exoticPiecesEnabled,
-    });
-    engine.start();
-    renderer.reset(0);
-    clearHeldInputs();
-    setNewHighScore(false);
-    setSettingsOpen(false);
-    syncHud();
+      startingRunRef.current = false;
+      setStartingRun(false);
+    };
+
+    void launch();
   }, [clearHeldInputs, syncHud]);
+
+  const handleSubmitGlobalScore = useCallback(
+    async (handle: string) => {
+      const session = rankedSessionRef.current;
+      if (!session || submittingScore) return;
+      setSubmittingScore(true);
+      setSubmitError(null);
+      saveHandle(handle);
+      setSavedHandle(handle);
+
+      const res = await submitRankedScore({
+        runId: session.runId,
+        handle,
+        clientId,
+        finalTick: finalTickRef.current,
+        inputs: replayInputsRef.current,
+      });
+
+      if (res.ok) {
+        setSubmitResult(res.data);
+      } else {
+        setSubmitError(res.error);
+      }
+      setSubmittingScore(false);
+    },
+    [clientId, submittingScore],
+  );
 
   const togglePause = useCallback(() => {
     const engine = engineRef.current!;
@@ -216,48 +319,34 @@ export const App: React.FC = () => {
       clearHeldInputs();
       syncHud();
     }
+    setScoreboardOpen(false);
     setSettingsOpen(true);
   }, [clearHeldInputs, syncHud]);
 
-  const resolveDirectionAction = useCallback(
-    (screenDir: ScreenDirection): GameAction | null => {
-      const engine = engineRef.current!;
-      const s = settingsRef.current;
-      return s.preset === 'wasd_board'
-        ? mapBoardRelativeDirToAction(screenDir, s.oppositeKeyMode)
-        : mapScreenDirToBoardAction(screenDir, engine.gravityDir, s.oppositeKeyMode);
-    },
-    [],
-  );
+  const openScoreboard = useCallback(() => {
+    const engine = engineRef.current!;
+    if (engine.status === 'playing') {
+      engine.pause();
+      clearHeldInputs();
+      syncHud();
+    }
+    setSettingsOpen(false);
+    setScoreboardOpen(true);
+  }, [clearHeldInputs, syncHud]);
 
-  const dispatchGameAction = useCallback((action: GameAction) => {
+  const resolveDirectionAction = useCallback((screenDir: ScreenDirection): GameAction | null => {
+    const engine = engineRef.current!;
+    const s = settingsRef.current;
+    return s.preset === 'wasd_board'
+      ? mapBoardRelativeDirToAction(screenDir, s.oppositeKeyMode)
+      : mapScreenDirToBoardAction(screenDir, engine.gravityDir, s.oppositeKeyMode);
+  }, []);
+
+  const queueGameAction = useCallback((action: GameAction) => {
     const engine = engineRef.current!;
     if (engine.status !== 'playing' || engine.isShiftPaused()) return;
-    switch (action) {
-      case 'MOVE_BOARD_LEFT':
-        engine.moveLateral(-1);
-        break;
-      case 'MOVE_BOARD_RIGHT':
-        engine.moveLateral(1);
-        break;
-      case 'SOFT_DROP':
-        engine.softDropStep();
-        break;
-      case 'HARD_DROP':
-        engine.hardDrop();
-        break;
-      case 'ROTATE_CW':
-        engine.rotate(1);
-        break;
-      case 'ROTATE_CCW':
-        engine.rotate(-1);
-        break;
-      case 'ROTATE_180':
-        engine.rotate(2);
-        break;
-      case 'HOLD':
-        engine.hold();
-        break;
+    if (pendingActionsRef.current.length < MAX_ACTIONS_PER_TICK) {
+      pendingActionsRef.current.push(gameActionToReplayCode(action));
     }
   }, []);
 
@@ -268,27 +357,30 @@ export const App: React.FC = () => {
       const action = resolveDirectionAction(screenDir);
       if (action === 'MOVE_BOARD_LEFT') {
         lateralDasRef.current = { dir: -1, elapsedMs: 0, repeatAccMs: 0, triggered: false };
-        dispatchGameAction('MOVE_BOARD_LEFT');
+        queueGameAction('MOVE_BOARD_LEFT');
       } else if (action === 'MOVE_BOARD_RIGHT') {
         lateralDasRef.current = { dir: 1, elapsedMs: 0, repeatAccMs: 0, triggered: false };
-        dispatchGameAction('MOVE_BOARD_RIGHT');
+        queueGameAction('MOVE_BOARD_RIGHT');
       } else if (action === 'SOFT_DROP') {
-        dispatchGameAction('SOFT_DROP');
+        softDropAccMsRef.current = 0;
+        queueGameAction('SOFT_DROP');
       } else if (action) {
-        dispatchGameAction(action);
+        queueGameAction(action);
       }
     },
-    [dispatchGameAction, resolveDirectionAction],
+    [queueGameAction, resolveDirectionAction],
   );
 
   const releaseDirectionSource = useCallback(
     (sourceKey: string) => {
       if (!heldDirSourcesRef.current.delete(sourceKey)) return;
       let remainingLat: -1 | 1 | 0 = 0;
+      let softDropStillHeld = false;
       for (const d of heldDirSourcesRef.current.values()) {
         const act = resolveDirectionAction(d);
         if (act === 'MOVE_BOARD_LEFT') remainingLat = -1;
         else if (act === 'MOVE_BOARD_RIGHT') remainingLat = 1;
+        else if (act === 'SOFT_DROP') softDropStillHeld = true;
       }
       if (remainingLat !== lateralDasRef.current.dir) {
         lateralDasRef.current = {
@@ -297,6 +389,9 @@ export const App: React.FC = () => {
           repeatAccMs: 0,
           triggered: false,
         };
+      }
+      if (!softDropStillHeld) {
+        softDropAccMsRef.current = 0;
       }
     },
     [resolveDirectionAction],
@@ -355,6 +450,8 @@ export const App: React.FC = () => {
             renderer.triggerAngleChange(engine.targetAngleDeg, s.screenShake);
             heldDirSourcesRef.current.clear();
             lateralDasRef.current = { dir: 0, elapsedMs: 0, repeatAccMs: 0, triggered: false };
+            softDropAccMsRef.current = 0;
+            pendingActionsRef.current = [];
           }
           break;
         case 'game_over': {
@@ -427,14 +524,21 @@ export const App: React.FC = () => {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (settingsOpenRef.current) return;
+      if (modalOpenRef.current) return;
+      // Never intercept typing inside handle inputs or text fields
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
 
       const s = settingsRef.current;
       const b = s.bindings;
       const boundSet = getBoundSet(s);
       const engine = engineRef.current!;
 
-      // Always respect browser Cmd shortcuts and Ctrl/Alt combos (unless Ctrl/Alt key itself is bound)
       if (e.metaKey) return;
       const isModifierKeyItself =
         e.code === 'ControlLeft' ||
@@ -474,7 +578,6 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Guard against accidental single-key restart next to KeyE during active play
       if (e.code === b.restart) {
         if (engine.status === 'paused' || e.shiftKey) {
           e.preventDefault();
@@ -495,19 +598,19 @@ export const App: React.FC = () => {
       }
 
       if (e.code === b.hardDrop) {
-        dispatchGameAction('HARD_DROP');
+        queueGameAction('HARD_DROP');
         return;
       }
       if (e.code === b.rotateCW) {
-        dispatchGameAction('ROTATE_CW');
+        queueGameAction('ROTATE_CW');
         return;
       }
       if (e.code === b.rotateCCW) {
-        dispatchGameAction('ROTATE_CCW');
+        queueGameAction('ROTATE_CCW');
         return;
       }
       if (e.code === b.rotate180) {
-        dispatchGameAction('ROTATE_180');
+        queueGameAction('ROTATE_180');
         return;
       }
       if (
@@ -516,7 +619,7 @@ export const App: React.FC = () => {
           !boundSet.has(e.code) &&
           (e.code === 'ShiftRight' || e.code === 'KeyC'))
       ) {
-        dispatchGameAction('HOLD');
+        queueGameAction('HOLD');
         return;
       }
 
@@ -560,22 +663,21 @@ export const App: React.FC = () => {
     };
   }, [
     clearHeldInputs,
-    dispatchGameAction,
     pressDirectionSource,
+    queueGameAction,
     releaseDirectionSource,
     startGame,
     syncHud,
     togglePause,
   ]);
 
-  // Main 60fps simulation + render loop
+  // Main 60fps fixed-timestep simulation + render loop
   useEffect(() => {
     let rafId = 0;
     let lastTs = performance.now();
     let hudSyncAcc = 0;
 
     const frame = (now: number) => {
-      // Schedule next frame first so transient errors can never halt the loop
       rafId = window.requestAnimationFrame(frame);
 
       const dt = Math.min(64, Math.max(0, now - lastTs));
@@ -585,47 +687,109 @@ export const App: React.FC = () => {
       const renderer = rendererRef.current!;
       const s = settingsRef.current;
 
-      if (engine.status === 'playing' && !engine.isShiftPaused()) {
-        // Frame-accurate DAS / ARR with overshoot handling and wall-reset protection
-        const das = lateralDasRef.current;
-        if (das.dir !== 0) {
-          das.elapsedMs += dt;
-          if (das.elapsedMs >= s.dasMs) {
-            const stepMs = Math.max(10, s.arrMs);
-            if (!das.triggered) {
-              das.triggered = true;
-              const overshoot = Math.min(das.elapsedMs - s.dasMs, stepMs * 2);
-              if (engine.moveLateral(das.dir)) {
-                das.repeatAccMs = overshoot;
-              } else {
-                das.repeatAccMs = 0;
+      if (engine.status === 'playing') {
+        simAccMsRef.current = Math.min(simAccMsRef.current + dt, FIXED_STEP_MS * 6);
+
+        while (simAccMsRef.current >= FIXED_STEP_MS && engine.status === 'playing') {
+          let actionsThisTick = 0;
+          const recordAndApply = (code: ReplayActionCode): boolean => {
+            if (engine.status !== 'playing' || engine.isShiftPaused()) return false;
+            if (actionsThisTick >= MAX_ACTIONS_PER_TICK) return false;
+            const applied = applyReplayAction(engine, code);
+            if (applied) {
+              actionsThisTick += 1;
+              if (
+                rankedSessionRef.current &&
+                replayInputsRef.current.length < MAX_REPLAY_INPUTS
+              ) {
+                replayInputsRef.current.push([simTickRef.current, code]);
               }
-            } else {
-              das.repeatAccMs = Math.min(das.repeatAccMs + dt, stepMs * 4);
+            }
+            return applied;
+          };
+
+          // 1. Drain discrete player actions queued since previous step
+          if (pendingActionsRef.current.length > 0) {
+            const queued = pendingActionsRef.current;
+            pendingActionsRef.current = [];
+            for (const code of queued) {
+              recordAndApply(code);
+              if (engine.status !== 'playing') break;
+            }
+          }
+
+          // 2. Fixed-step DAS / ARR & soft-drop hold steps
+          if (engine.status === 'playing' && !engine.isShiftPaused()) {
+            const das = lateralDasRef.current;
+            if (das.dir !== 0) {
+              const latCode =
+                das.dir === -1 ? REPLAY_ACTION.MOVE_LEFT : REPLAY_ACTION.MOVE_RIGHT;
+              das.elapsedMs += FIXED_STEP_MS;
+              if (das.elapsedMs >= s.dasMs) {
+                const stepMs = Math.max(10, s.arrMs);
+                if (!das.triggered) {
+                  das.triggered = true;
+                  const overshoot = Math.min(das.elapsedMs - s.dasMs, stepMs * 2);
+                  if (recordAndApply(latCode)) {
+                    das.repeatAccMs = overshoot;
+                  } else {
+                    das.repeatAccMs = 0;
+                  }
+                } else {
+                  das.repeatAccMs = Math.min(das.repeatAccMs + FIXED_STEP_MS, stepMs * 4);
+                }
+                while (das.repeatAccMs >= stepMs) {
+                  das.repeatAccMs -= stepMs;
+                  if (!recordAndApply(latCode)) {
+                    das.repeatAccMs = 0;
+                    break;
+                  }
+                }
+              }
             }
 
-            while (das.repeatAccMs >= stepMs) {
-              das.repeatAccMs -= stepMs;
-              if (!engine.moveLateral(das.dir)) {
-                das.repeatAccMs = 0;
+            let softDropHeld = false;
+            for (const d of heldDirSourcesRef.current.values()) {
+              if (resolveDirectionAction(d) === 'SOFT_DROP') {
+                softDropHeld = true;
                 break;
               }
             }
+            if (softDropHeld) {
+              const baseInterval = getGravityIntervalMs(engine.stats.level);
+              const sdInterval = Math.max(
+                20,
+                Math.round(baseInterval / Math.max(2, s.softDropFactor)),
+              );
+              softDropAccMsRef.current += FIXED_STEP_MS;
+              while (softDropAccMsRef.current >= sdInterval && engine.status === 'playing') {
+                softDropAccMsRef.current -= sdInterval;
+                if (!recordAndApply(REPLAY_ACTION.SOFT_DROP)) {
+                  softDropAccMsRef.current = 0;
+                  break;
+                }
+              }
+            }
           }
-        }
-      }
 
-      let softDropHeld = false;
-      if (engine.status === 'playing' && !engine.isShiftPaused()) {
-        for (const d of heldDirSourcesRef.current.values()) {
-          if (resolveDirectionAction(d) === 'SOFT_DROP') {
-            softDropHeld = true;
+          if (engine.status !== 'playing') {
+            finalTickRef.current = simTickRef.current;
+            simAccMsRef.current = 0;
+            break;
+          }
+
+          // 3. Advance deterministic engine tick
+          engine.tick(FIXED_STEP_MS, false);
+          simTickRef.current += 1;
+          simAccMsRef.current -= FIXED_STEP_MS;
+
+          if (engine.status !== 'playing') {
+            finalTickRef.current = simTickRef.current;
+            simAccMsRef.current = 0;
             break;
           }
         }
       }
-
-      engine.tick(dt, softDropHeld, s.softDropFactor);
 
       let hadEvents = false;
       try {
@@ -714,6 +878,14 @@ export const App: React.FC = () => {
               </button>
             </>
           ) : null}
+          <button
+            className="icon-btn"
+            onClick={openScoreboard}
+            aria-label="Global scoreboard"
+            title="Global Scoreboard"
+          >
+            <Trophy size={16} />
+          </button>
           <button
             className="icon-btn"
             onClick={() => {
@@ -837,13 +1009,15 @@ export const App: React.FC = () => {
             {hud.status === 'idle' && !canvasUnavailable && (
               <StartOverlay
                 settings={settings}
+                starting={startingRun}
                 onUpdateSettings={setSettings}
                 onStart={startGame}
                 onOpenSettings={openSettings}
+                onOpenScoreboard={openScoreboard}
               />
             )}
 
-            {hud.status === 'paused' && !settingsOpen && (
+            {hud.status === 'paused' && !settingsOpen && !scoreboardOpen && (
               <PauseOverlay
                 gravityDir={hud.gravityDir}
                 onResume={togglePause}
@@ -857,6 +1031,13 @@ export const App: React.FC = () => {
                 stats={hud.stats}
                 highScores={highScores}
                 newHighScore={newHighScore}
+                rankedMode={rankedMode}
+                initialHandle={savedHandle}
+                submitting={submittingScore}
+                submitError={submitError}
+                submitResult={submitResult}
+                onSubmitGlobal={(h) => void handleSubmitGlobalScore(h)}
+                onOpenScoreboard={openScoreboard}
                 onPlayAgain={startGame}
               />
             )}
@@ -869,7 +1050,7 @@ export const App: React.FC = () => {
             onDirectionUp={(dir) => releaseDirectionSource(`touch:${dir}`)}
             onAction={(action) => {
               soundRef.current?.unlock();
-              dispatchGameAction(action);
+              queueGameAction(action);
             }}
           />
         </section>
@@ -915,6 +1096,14 @@ export const App: React.FC = () => {
           settings={settings}
           onChange={setSettings}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {scoreboardOpen && (
+        <ScoreboardModal
+          clientId={clientId}
+          localScores={highScores}
+          onClose={() => setScoreboardOpen(false)}
         />
       )}
     </div>

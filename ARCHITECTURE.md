@@ -2,50 +2,52 @@
 
 ## 1. System Overview
 
-TurnTris is a client-side TypeScript web game engineered with a strict separation between **deterministic game simulation**, **high-DPI Canvas rendering**, **procedural Web Audio synthesis**, and **React HUD / input orchestration**. The pure game engine has zero DOM, React, Canvas, or Web Audio dependencies, making all physics, rotation math, gravity transforms, and scoring rules 100% unit-testable in Node via Vitest.
+TurnTris pairs a **deterministic client-side TypeScript game engine** with a **zero-dependency Node.js + SQLite scoreboard API** that imports the exact same engine code (`src/game/`) to replay and verify every submitted Ranked run server-side.
 
 ```mermaid
 flowchart TB
-    subgraph INPUT["Input & Persistence"]
-        KB["Keyboard (WASD+ / Arrows+ / Custom)<br/>Frame-accurate DAS / ARR"]
-        TOUCH["Touch Controls<br/>Pointer-hold repeat"]
-        LS["localStorage<br/>Sanitized Settings & High Scores"]
+    subgraph CLIENT["Browser Client (Vite + React 19 + Canvas 2D)"]
+        INPUT["Keyboard (WASD+ / Arrows+ / Touch)<br/>Fixed 16ms Timestep Loop"]
+        ENGINE_C["Shared Pure Engine (src/game/)<br/>TurnTrisEngine + Mulberry32 PRNG<br/>Replay Input Recorder [tick, action]"]
+        OUT["ArenaRenderer (640×640 Canvas)<br/>SoundEngine (Web Audio + Compressor)<br/>React HUD + ScoreboardModal"]
+        LS["localStorage<br/>Sanitized Settings, Handle, Local Bests"]
     end
 
-    subgraph ENGINE["Pure TypeScript Engine (src/game/)"]
-        GRAV["gravity.ts<br/>Screen ↔ Board Transforms"]
-        PIECES["pieces.ts<br/>7 Classic + 9 Exotic Polyominoes<br/>SRS & Extended Wall Kicks"]
-        BAG["bag.ts<br/>7-Bag + Exotic Cooldown Pool"]
-        CORE["engine.ts (TurnTrisEngine)<br/>Grid, Lock Delay, T-Spin, Scoring, Level-Up"]
+    subgraph CLOUD["ora-srv (Ubuntu 24.04 ARM64 / toly.dev)"]
+        NGINX["Nginx (:443 TLS + 'self' CSP)<br/>/tt/ Static SPA + /tt/api/ Rate-Limited Proxy"]
+        API["turntris-api.service (Node 22, 127.0.0.1:3010)<br/>Zero-dep esbuild bundle (server.mjs)<br/>Replays inputs through shared TurnTrisEngine"]
+        DB[("SQLite WAL<br/>/var/lib/turntris/scores.db<br/>runs + scores tables")]
+        BKP["Daily Backup Timer<br/>ora-srv-backup.sh (sqlite3.backup)"]
     end
 
-    subgraph OUTPUT["Presentation & Audio (60fps RAF)"]
-        CANVAS["canvasRenderer.ts (ArenaRenderer)<br/>Rotating 640×640 Gyroscopic Arena<br/>Particles, Drop Beams, Callouts"]
-        AUDIO["synth.ts (SoundEngine)<br/>Web Audio Synth → Master Gain → Compressor"]
-        UI["React HUD & Modals<br/>GravityCompass, ExoticCodex,<br/>Overlays, SettingsModal, ErrorBoundary"]
-    end
-
-    KB & TOUCH --> GRAV --> CORE
-    LS <--> UI
-    PIECES & BAG --> CORE
-    CORE -->|"Typed GameEvent queue"| CANVAS & AUDIO & UI
+    INPUT --> ENGINE_C --> OUT
+    LS <--> OUT
+    CLIENT <-->|"POST /tt/api/runs (seed)<br/>POST /tt/api/scores (replay)<br/>GET /tt/api/scores?period=all|week"| NGINX
+    NGINX --> API
+    API <--> DB
+    DB -.-> BKP
 ```
 
 ## 2. Module Layout
 
 ```text
 src/
-├── main.tsx                    # Self-hosted @fontsource imports + ErrorBoundary mount
-├── App.tsx                     # 60fps RAF loop, DAS/ARR input controller, HUD composition
+├── main.tsx                    # Self-hosted @fontsource Latin imports + ErrorBoundary mount
+├── App.tsx                     # Fixed 16ms simulation loop, replay recorder, input & HUD orchestration
 ├── styles.css                  # Responsive dark-observatory theme, reduced-motion, touch CSS
-├── game/                       # Pure, DOM-free deterministic simulation
+├── api/
+│   └── scoreboard.ts           # Typed /tt/api/* client + clientId/handle persistence + timeout fallback
+├── game/                       # Pure, DOM-free deterministic simulation (shared by client & server!)
 │   ├── types.ts                # Core domain types, events, settings, run stats
 │   ├── pieces.ts               # 16 polyomino specs, precomputed rotations, SRS + exotic kicks
 │   ├── gravity.ts              # 4-way gravity themes, shift transitions, screen↔board mapping
 │   ├── bag.ts                  # 7-bag classic shuffle + low-prob exotic cooldown/debut pool
+│   ├── replay.ts               # Mulberry32 PRNG, 16ms fixed-step action codes, verifyRankedReplay()
+│   ├── handle.ts               # 2–16 char handle validator + leetspeak-aware profanity filter
 │   ├── settings.ts             # Presets, strict localStorage schema validation & sanitization
 │   ├── engine.ts               # TurnTrisEngine state machine, physics, lock delay, scoring
-│   └── engine.test.ts          # Vitest regression & invariant test suite
+│   ├── engine.test.ts          # Engine, kicks, lock-delay, T-spin, and storage Vitest suite
+│   └── replay.test.ts          # Deterministic replay & handle/profanity Vitest suite
 ├── render/
 │   └── canvasRenderer.ts       # High-DPI Canvas 2D rotating arena, spring easing, VFX
 ├── audio/
@@ -55,9 +57,16 @@ src/
     ├── GravityCompass.tsx      # Rotating cardinal dial + live role-mapped WASD+ keycaps
     ├── ExoticCodex.tsx         # 3×3 exotic unlock grid & live spawn probability badge
     ├── PiecePreview.tsx        # Auto-scaled SVG preview synced with active gravity angle
-    ├── Overlays.tsx            # Start, Pause, Game Over, and kinetic Gravity Shift banners
+    ├── Overlays.tsx            # Start, Pause, Game Over (+ ranked submit), and Shift banners
+    ├── ScoreboardModal.tsx     # Accessible All-Time / Weekly (7d) / Local leaderboard dialog
     ├── SettingsModal.tsx       # Accessible focus-trapped dialog, presets, conflict-swap rebinding
     └── TouchControls.tsx       # Pointer-hold mobile/tablet D-pad + action pad
+
+server/
+├── index.ts                    # HTTP server entrypoint (127.0.0.1:3010, SIGTERM/SIGINT shutdown)
+├── app.ts                      # Router, IP-hashed sliding rate limits, body caps, replay & wall-clock checks
+├── db.ts                       # Built-in node:sqlite (WAL) store, atomic run consumption, rankings
+└── server.test.ts              # End-to-end HTTP integration tests (replay, profanity, speedhack, periods)
 ```
 
 ## 3. Coordinate Transform Mathematics
@@ -75,37 +84,43 @@ $$
 \begin{pmatrix} v_x^{\text{board}} \\ v_y^{\text{board}} \end{pmatrix}
 $$
 
-Because this is a proper 2D rotation ($\det = +1$, no reflection):
-1. **Handedness is preserved:** Clockwise rotation (`E`) and counter-clockwise rotation (`Q`) in board space remain visually clockwise and counter-clockwise in screen space across all 4 gravity orientations.
-2. **Screen-aligned WASD+ mapping:** `mapScreenDirToBoardAction()` inverts the rotation so `W/A/S/D` always move/drop along the exact screen cardinal directions regardless of orientation.
-3. **Physics invariance:** All SRS wall kicks, T-spin 3-corner checks, ghost projections, and line clears execute in canonical coordinates with zero orientation-specific branching bugs.
+Because this is a proper 2D rotation ($\det = +1$, no reflection), clockwise (`E`) and counter-clockwise (`Q`) rotations preserve screen-space handedness across all 4 gravity orientations, while `mapScreenDirToBoardAction()` inverts the rotation for screen-aligned `WASD+` controls.
 
-## 4. Architectural Decision Records (ADRs)
+## 4. Deterministic Replay Verification Protocol
+
+1. **Session Start (`POST /tt/api/runs`):** When a player starts a Ranked game (`Start Level = 1`, `Gravity Shifts = ON`, `Exotic Pieces = ON`), the backend generates a single-use `runId` (UUID), a cryptographic uint32 `seed`, and a 4-hour expiration window, persisting the row in SQLite `runs`.
+2. **Fixed-Step Recording:** The client seeds `TurnTrisEngine` with Mulberry32 (`createSeededRng(seed)`) and steps the simulation in exact integer `FIXED_STEP_MS = 16` ms ticks (62.5 Hz). Every applied player action — discrete keypresses, DAS/ARR repeats, soft-drop hold steps, and touch holds — is applied at the start of its tick via `applyReplayAction(engine, code)` and appended as `[tick, actionCode]` (`0..7`).
+3. **Server Verification (`POST /tt/api/scores`):**
+   - Validates `handle` (2–16 chars, `[A-Za-z0-9 _-]`, leetspeak-aware profanity filter) *before* consuming the run so typos or filtered handles can be corrected without losing the run.
+   - Verifies monotonic ticks, per-tick action cap (`<= 12`), total input cap (`<= 30,000`), and max duration (`<= 60 min`).
+   - Replays the input stream through `TurnTrisEngine` from `run.seed` to `finalTick`, asserting the run reaches `status === 'gameover'` with `score > 0`.
+   - Enforces a wall-clock anti-speedhack check (`now - run.issuedAt >= durationMs * 0.85 - 3000`) while allowing arbitrary pause durations.
+   - Atomically marks `runs.consumed_at` inside a `BEGIN IMMEDIATE` SQLite transaction (preventing duplicate submissions), inserts the authoritative server-computed stats into `scores`, and returns exact All-Time and rolling 7-day Weekly ranks.
+
+## 5. SQLite Schema (`/var/lib/turntris/scores.db`)
+
+- **`runs`**: `(id PRIMARY KEY, seed, issued_at, expires_at, consumed_at, client_ip_hash)` — single-use ranked sessions with periodic cleanup of expired unconsumed runs. Raw client IPs are never stored (only a salted SHA-256 prefix).
+- **`scores`**: `(id PRIMARY KEY, run_id UNIQUE REFERENCES runs(id), handle, client_id, score, level, lines, gravity_shifts, exotics_placed, max_combo, tetrises, pentatrises, t_spins, duration_ms, created_at)` — indexed on `(score DESC, created_at ASC)` for All-Time queries and `(created_at DESC, score DESC)` for rolling 7-day Weekly queries.
+
+## 6. Architectural Decision Records (ADRs)
 
 ### ADR-1: Rotating 10×20 Well Inside a Fixed Square Arena (`640×640`)
-- **Context:** Changing fall direction by 90° on a fixed rectangular well collapses drop height to 10 cells and doubles line-clear width to 20 cells, while per-cell slumping on a square grid turns nearly-full rows into instant top-out spires.
-- **Decision:** Keep the authentic 10×20 well geometry and rotate the entire playfield (`0°`, `90°`, `180°`, `270°`) smoothly inside a fixed square `640×640` canvas (`CELL_SIZE = 25`, playfield `250×500`, half-diagonal `279.5px < 300px` orbital ring radius).
-- **Consequences:** Classic Tetris pacing, T-spins, and stacking strategy survive every gravity shift without unfair level-up deaths, while the outer viewport never reflows during 90°/180° transitions.
+Keep classic 10×20 proportions (`CELL_SIZE = 25`, playfield `250×500`, half-diagonal `279.5px < 300px` orbital ring) and rotate the well cleanly through `0°/90°/180°/270°` so level-up gravity shifts never cause unfair instant top-outs or viewport reflow.
 
 ### ADR-2: Deepest-Occupied-Row Lock Delay (`lowestRow`)
-- **Context:** Resetting lock delay whenever `!isOnGround` allows infinite stalling on a flat floor via 180° flips (`T` state `2 ↔ 0`) or stepping off/on a ledge after exhausting `MAX_LOCK_RESETS = 15`.
-- **Decision:** Track `lowestRow` as the deepest occupied board cell (`y + max(cy)`) rather than bounding-box `y`. Reset `lockResets` and `lockAccMs` *only* when the piece reaches a strictly greater `lowestRow`. Once grounded adjustments hit 15 resets at the current `lowestRow`, `lockAccMs` continues accumulating across non-descending maneuvers until lock.
-- **Consequences:** Completely eliminates infinite stalling while fairly replenishing lock resets whenever a piece genuinely falls deeper into a well.
+Track `lowestRow` as the deepest occupied board cell (`y + max(cy)`) and reset `lockResets` / `lockAccMs` only on strictly deeper descent, neutralizing flat-floor 180° flip and ledge step-off infinite stalling while preserving fair reset replenishment.
 
 ### ADR-3: 7-Bag Classic Core + Cooldown-Gated Exotic Polyomino Pool
-- **Context:** Pure random spawning of 5- and 6-cell pieces causes frustrating droughts of classic `I` bars or impossible consecutive `X`/`H6` streaks.
-- **Decision:** Keep classic pieces on a strict Fisher-Yates 7-bag shuffle and overlay an exotic injection layer that unlocks one exotic figure per level (`L2..L10`), caps total exotic chance at `24%`, enforces a minimum 2-classic cooldown between exotics, prevents back-to-back duplicate exotics when 2+ are unlocked, and boosts newly unlocked pieces across their first 3 exotic draws.
-- **Consequences:** Exotic spawns feel dramatic, readable, and strategically rewarding (+50×level per cleared exotic cell; 5-line **PENTATRIS** with `I5`) without breaking core Tetris flow.
+Combine a strict Fisher-Yates 7-bag classic shuffle with an exotic injection layer unlocking 1 figure per level (`L2..L10`), capped at `24%` total chance, enforcing a 2-classic cooldown, preventing consecutive duplicate exotics, and boosting newly unlocked pieces across their first 3 exotic draws.
 
 ### ADR-4: Self-Hosted Fonts & Strict `'self'`-Only CSP on `toly.dev/tt/`
-- **Context:** External Google Fonts links stall First Paint on offline/captive networks, leak visitor metadata, and force loosening `style-src`/`font-src` CSP directives.
-- **Decision:** Bundle `@fontsource/space-grotesk` and `@fontsource/jetbrains-mono` directly into `/tt/assets/` via Vite, serve hashed assets with `Cache-Control: public, max-age=31536000, immutable`, serve `/tt/` HTML with `no-cache, must-revalidate`, and enforce a `'self'`-only Content Security Policy alongside HSTS, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, and `Permissions-Policy`.
-- **Consequences:** Zero external runtime requests, instant repeat loads, and resilient offline/PWA readiness.
+Bundle Latin subsets of `@fontsource/space-grotesk` and `@fontsource/jetbrains-mono` into `/tt/assets/` with `Cache-Control: public, max-age=31536000, immutable`, keep HTML `no-cache, must-revalidate`, and enforce a `'self'`-only CSP (`connect-src 'self'` for `/tt/api/*`).
 
-### ADR-5: Procedural Web Audio Synth with Master Dynamics Compression
-- **Context:** Multi-event frames (hard drop + lock + Tetris/Pentatris clear + level-up shift) can trigger 8–12 simultaneous oscillators, causing harsh digital clipping if routed straight to `ctx.destination`.
-- **Decision:** Route all synthesized oscillators through `masterGain -> DynamicsCompressorNode -> ctx.destination`, immediately ramp `masterGain` on mute/volume updates, drop tones while `ctx.state !== 'running'` to prevent suspended-queue blasts, and guard every Web Audio call in `try/catch` with `dispose()` cleanup on unmount.
+### ADR-5: Zero-Dependency Single-File Node 22 + Built-in `node:sqlite` Backend
+Bundle `server/index.ts` and shared `src/game/` modules via `esbuild` into a single `dist-server/server.mjs` (~58 KB) running on Node 22 LTS built-in `node:sqlite` (`WAL` mode) under a sandboxed `turntris-api.service` systemd unit (`127.0.0.1:3010`, `MemoryMax=256M`). Eliminates ARM64 native addon compilation, keeps `node_modules` off the server, and integrates directly into `ora-srv-backup.sh` via online `sqlite3.backup()`.
 
-### ADR-6: Defensive Persistence & `ErrorBoundary` Recovery
-- **Context:** Corrupt or hand-edited `localStorage` payloads (`NaN`, `null` bindings, malformed high-score entries) can throw uncaught `TypeError`s or freeze physics ticks.
-- **Decision:** Run all loaded settings and scores through strict schema sanitizers (`sanitizeSettings`, `sanitizeHighScores`) with finite-number range clamps, and wrap the React tree in an `ErrorBoundary` offering one-click **Reload** and **Reset Saved Data & Reload**.
+### ADR-6: Exact Integer Fixed Timestep (`16ms`) for Bit-Exact Client/Server Replay
+Using `FIXED_STEP_MS = 16` (exact integer arithmetic) instead of floating-point `16.6667ms` guarantees zero rounding drift between browser and server V8 across arbitrarily long games, while recording only applied actions keeps replay payloads compact (~2–15 KB).
+
+### ADR-7: Procedural Web Audio Synth with Master Dynamics Compression & Defensive Persistence
+Route all oscillators through `masterGain -> DynamicsCompressorNode -> ctx.destination`, guard all Web Audio and `localStorage` paths defensively (`sanitizeSettings`, `sanitizeHighScores`), and wrap the app in an `ErrorBoundary` with Reload and Reset Saved Data recovery actions.
