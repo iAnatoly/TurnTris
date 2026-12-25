@@ -23,8 +23,9 @@ import {
 import { PiecePreview } from './components/PiecePreview';
 import { ScoreboardModal } from './components/ScoreboardModal';
 import { SettingsModal } from './components/SettingsModal';
+import { PanelBolts, TorxScrew } from './components/TorxScrew';
 import { TouchControls } from './components/TouchControls';
-import { getGravityIntervalMs, LINES_PER_LEVEL, TurnTrisEngine } from './game/engine';
+import { getGravityIntervalMs, LINES_PER_LEVEL, TorxtrisEngine } from './game/engine';
 import {
   GRAVITY_THEMES,
   mapBoardRelativeDirToAction,
@@ -75,7 +76,7 @@ interface HudSnapshot {
   shiftBanner: GravityShiftBanner | null;
 }
 
-function captureHud(engine: TurnTrisEngine): HudSnapshot {
+function captureHud(engine: TorxtrisEngine): HudSnapshot {
   return {
     status: engine.status,
     stats: { ...engine.stats },
@@ -110,9 +111,9 @@ export const App: React.FC = () => {
   const [pressedCodes, setPressedCodes] = useState<Set<string>>(() => new Set());
 
   // Lazily initialized refs (never recreated on re-renders)
-  const engineRef = useRef<TurnTrisEngine | null>(null);
+  const engineRef = useRef<TorxtrisEngine | null>(null);
   if (!engineRef.current) {
-    engineRef.current = new TurnTrisEngine({
+    engineRef.current = new TorxtrisEngine({
       startLevel: settings.startLevel,
       gravityShiftEnabled: settings.gravityShiftEnabled,
       exoticPiecesEnabled: settings.exoticPiecesEnabled,
@@ -848,11 +849,11 @@ export const App: React.FC = () => {
     >
       <header className="top-bar">
         <div className="brand">
-          <div className="brand-badge" aria-hidden="true">
-            TT
+          <div className="brand-torx" aria-hidden="true">
+            <TorxScrew size={34} angleDeg={hud.targetAngleDeg} glowAccent />
           </div>
           <div className="brand-text">
-            <h1>TURNTRIS</h1>
+            <h1>TORXTRIS</h1>
             <span className="brand-sub">GRAVITY SHIFT · EXOTIC POLYOMINOES</span>
           </div>
         </div>
@@ -913,6 +914,7 @@ export const App: React.FC = () => {
         {/* LEFT RAIL */}
         <aside className="rail rail-left">
           <div className="panel hold-panel">
+            <PanelBolts />
             <div className="panel-header">
               <span className="panel-title">HOLD</span>
               <span className="kbd-chip">{formatKeyCode(settings.bindings.hold)}</span>
@@ -930,6 +932,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="panel stats-panel">
+            <PanelBolts />
             <div className="stat-primary">
               <span className="stat-label">SCORE</span>
               <span className="stat-value score-num">{hud.stats.score.toLocaleString()}</span>
@@ -987,7 +990,7 @@ export const App: React.FC = () => {
               className="arena-canvas"
               width={ARENA_SIZE}
               height={ARENA_SIZE}
-              aria-label={`TurnTris playfield, level ${hud.stats.level}, gravity ${theme.label}, score ${hud.stats.score}`}
+              aria-label={`Torxtris playfield, level ${hud.stats.level}, gravity ${theme.label}, score ${hud.stats.score}`}
             />
 
             {canvasUnavailable && (
@@ -1058,6 +1061,7 @@ export const App: React.FC = () => {
         {/* RIGHT RAIL */}
         <aside className="rail rail-right">
           <div className="panel next-panel">
+            <PanelBolts />
             <div className="panel-header">
               <span className="panel-title">NEXT</span>
               <span className="panel-hint">QUEUE</span>

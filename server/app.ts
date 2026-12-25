@@ -261,7 +261,7 @@ export function createScoreboardHandler(options: AppOptions) {
         sendJson(res, 400, { error: 'Malformed JSON body.' });
         return;
       }
-      console.error('TurnTris API error:', err);
+      console.error('Torxtris API error:', err);
       sendJson(res, 500, { error: 'Internal server error.' });
     }
   };

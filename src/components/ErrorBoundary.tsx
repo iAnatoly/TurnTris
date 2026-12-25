@@ -1,5 +1,6 @@
 import React from 'react';
 import { clearSavedData } from '../game/settings';
+import { TorxScrew } from './TorxScrew';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -18,7 +19,7 @@ export class ErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: unknown): void {
-    console.error('TurnTris render error:', error);
+    console.error('Torxtris render error:', error);
   }
 
   handleReload = (): void => {
@@ -38,10 +39,10 @@ export class ErrorBoundary extends React.Component<
     return (
       <div className="fatal-fallback" role="alert">
         <div className="fatal-card">
-          <div className="brand-badge" style={{ margin: '0 auto 12px' }}>
-            TT
+          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
+            <TorxScrew size={40} glowAccent />
           </div>
-          <h1>TurnTris ran into a problem</h1>
+          <h1>Torxtris ran into a problem</h1>
           <p className="hero-desc">{this.state.message}</p>
           <div className="start-actions">
             <button className="primary-btn" onClick={this.handleReload}>

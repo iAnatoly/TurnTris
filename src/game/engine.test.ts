@@ -8,7 +8,7 @@ import {
   MAX_LOCK_RESETS,
   SHIFT_PAUSE_MS,
   TOTAL_ROWS,
-  TurnTrisEngine,
+  TorxtrisEngine,
 } from './engine';
 import { applyGravityShift, GRAVITY_THEMES, mapScreenDirToBoardAction } from './gravity';
 import {
@@ -201,7 +201,7 @@ describe('PieceBag exotic spawn & 7-bag guarantees', () => {
 
 describe('Wall kicks, boundaries, and no-op rotations', () => {
   it('rejects negative y coordinates in canPlace()', () => {
-    const engine = new TurnTrisEngine({ rng: makeSeededRng(1) });
+    const engine = new TorxtrisEngine({ rng: makeSeededRng(1) });
     engine.start();
     expect(engine.canPlace('T', 4, -1, 0)).toBe(false);
     expect(engine.canPlace('I5', 3, -3, 0)).toBe(false);
@@ -209,7 +209,7 @@ describe('Wall kicks, boundaries, and no-op rotations', () => {
   });
 
   it('kicks P pentomino cleanly against both right and left walls without 2-cell teleportation', () => {
-    const engine = new TurnTrisEngine({ rng: makeSeededRng(2) });
+    const engine = new TorxtrisEngine({ rng: makeSeededRng(2) });
     engine.start();
 
     // Right wall: state 0 occupies cols 8,9 at x=8; CCW (0->3) should kick [-1, 0] -> x=7 (hugging col 9)
@@ -242,7 +242,7 @@ describe('Wall kicks, boundaries, and no-op rotations', () => {
   });
 
   it('kicks I5 Titan Bar diagonally into a wall-side Pentatris well', () => {
-    const engine = new TurnTrisEngine({ rng: makeSeededRng(3) });
+    const engine = new TorxtrisEngine({ rng: makeSeededRng(3) });
     engine.start();
 
     // 1-row stack across cols 1..9 leaving col 0 open, plus ceiling block above cols 1..4
@@ -270,7 +270,7 @@ describe('Wall kicks, boundaries, and no-op rotations', () => {
   });
 
   it('rejects no-op rotations on O, X, and 180° flips on I5 and Z5', () => {
-    const engine = new TurnTrisEngine({ rng: makeSeededRng(4) });
+    const engine = new TorxtrisEngine({ rng: makeSeededRng(4) });
     engine.start();
     engine.drainEvents();
 
@@ -307,7 +307,7 @@ describe('Wall kicks, boundaries, and no-op rotations', () => {
 
 describe('Lock delay & anti-stall protection', () => {
   it('locks piece after LOCK_DELAY_MS and prevents flat-floor 180° stall after 15 resets', () => {
-    const engine = new TurnTrisEngine({ rng: makeSeededRng(10) });
+    const engine = new TorxtrisEngine({ rng: makeSeededRng(10) });
     engine.start();
     engine.drainEvents();
 
@@ -348,7 +348,7 @@ describe('Lock delay & anti-stall protection', () => {
   });
 
   it('refreshes lock resets when piece drops to a strictly deeper row', () => {
-    const engine = new TurnTrisEngine({ rng: makeSeededRng(11) });
+    const engine = new TorxtrisEngine({ rng: makeSeededRng(11) });
     engine.start();
 
     // Build a ledge at row 16 across cols 0..5, leaving cols 6..9 open down to floor
@@ -389,7 +389,7 @@ describe('Lock delay & anti-stall protection', () => {
 
 describe('T-Spin, B2B, Combo, Level-Up, Game Over, and Hold', () => {
   it('scores a Full T-Spin Double and does NOT falsely promote 180° flip kick-4 to Full T-Spin', () => {
-    const engine = new TurnTrisEngine({ gravityShiftEnabled: false, rng: makeSeededRng(20) });
+    const engine = new TorxtrisEngine({ gravityShiftEnabled: false, rng: makeSeededRng(20) });
     engine.start();
     engine.drainEvents();
 
@@ -426,7 +426,7 @@ describe('T-Spin, B2B, Combo, Level-Up, Game Over, and Hold', () => {
     expect(engine.stats.tSpins).toBe(1);
 
     // Verify 180° flip kick-4 ([0,1]) is scored as MINI (not promoted to FULL)
-    const eng2 = new TurnTrisEngine({ gravityShiftEnabled: false, rng: makeSeededRng(21) });
+    const eng2 = new TorxtrisEngine({ gravityShiftEnabled: false, rng: makeSeededRng(21) });
     eng2.start();
     eng2.drainEvents();
     // Target state 0 at (4, 22) occupies (5,22), (4,23), (5,23), (6,23) -> resting on floor (distance=0)
@@ -455,7 +455,7 @@ describe('T-Spin, B2B, Combo, Level-Up, Game Over, and Hold', () => {
   });
 
   it('tracks Back-to-Back 1.5x bonus, level-up at 8 lines, gravity shift, and exotic P unlock', () => {
-    const engine = new TurnTrisEngine({
+    const engine = new TorxtrisEngine({
       startLevel: 1,
       gravityShiftEnabled: true,
       exoticPiecesEnabled: true,
@@ -528,7 +528,7 @@ describe('T-Spin, B2B, Combo, Level-Up, Game Over, and Hold', () => {
   });
 
   it('detects a 5-line PENTATRIS + Perfect Clear + Exotic bonus with I5', () => {
-    const engine = new TurnTrisEngine({
+    const engine = new TorxtrisEngine({
       startLevel: 7,
       gravityShiftEnabled: false,
       exoticPiecesEnabled: true,
@@ -566,7 +566,7 @@ describe('T-Spin, B2B, Combo, Level-Up, Game Over, and Hold', () => {
   });
 
   it('triggers game over on Block-Out and detects danger in BUFFER_ROWS', () => {
-    const engine = new TurnTrisEngine({ rng: makeSeededRng(33) });
+    const engine = new TorxtrisEngine({ rng: makeSeededRng(33) });
     engine.start();
     engine.drainEvents();
 
@@ -595,7 +595,7 @@ describe('T-Spin, B2B, Combo, Level-Up, Game Over, and Hold', () => {
   });
 
   it('supports Hold once per drop and does not re-emit exotic_spawn when swapping out of Hold', () => {
-    const engine = new TurnTrisEngine({ startLevel: 4, rng: makeSeededRng(99) });
+    const engine = new TorxtrisEngine({ startLevel: 4, rng: makeSeededRng(99) });
     engine.start();
     engine.active = {
       id: 'X',
@@ -623,7 +623,7 @@ describe('T-Spin, B2B, Combo, Level-Up, Game Over, and Hold', () => {
   });
 
   it('ignores negative and NaN dtMs cleanly in tick()', () => {
-    const engine = new TurnTrisEngine({ startLevel: Number.NaN, rng: makeSeededRng(5) });
+    const engine = new TorxtrisEngine({ startLevel: Number.NaN, rng: makeSeededRng(5) });
     engine.start();
     expect(engine.stats.level).toBe(1);
     engine.tick(-50);

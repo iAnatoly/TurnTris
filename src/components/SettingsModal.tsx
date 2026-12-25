@@ -11,6 +11,7 @@ import type {
   GameSettings,
   OppositeKeyMode,
 } from '../game/types';
+import { PanelBolts } from './TorxScrew';
 
 interface SettingsModalProps {
   settings: GameSettings;
@@ -141,6 +142,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         aria-labelledby="settings-modal-title"
         onClick={(e) => e.stopPropagation()}
       >
+        <PanelBolts />
         <div className="modal-header">
           <div>
             <h2 id="settings-modal-title">Controls &amp; Tuning</h2>

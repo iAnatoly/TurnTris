@@ -1,4 +1,4 @@
-import { TurnTrisEngine } from './engine';
+import { TorxtrisEngine } from './engine';
 import type { GameAction, RunStats } from './types';
 
 /** Exact integer simulation step (62.5 Hz) for zero floating-point drift across JS engines. */
@@ -65,7 +65,7 @@ export function gameActionToReplayCode(action: GameAction): ReplayActionCode {
   }
 }
 
-export function applyReplayAction(engine: TurnTrisEngine, code: ReplayActionCode): boolean {
+export function applyReplayAction(engine: TorxtrisEngine, code: ReplayActionCode): boolean {
   switch (code) {
     case REPLAY_ACTION.MOVE_LEFT:
       return engine.moveLateral(-1);
@@ -89,7 +89,7 @@ export function applyReplayAction(engine: TurnTrisEngine, code: ReplayActionCode
 }
 
 /**
- * Deterministically replays a ranked TurnTris run (Level 1, Gravity Shifts ON, Exotic Pieces ON)
+ * Deterministically replays a ranked Torxtris run (Level 1, Gravity Shifts ON, Exotic Pieces ON)
  * from the server-issued seed and client input log, returning authoritative verified stats.
  */
 export function verifyRankedReplay(
@@ -148,7 +148,7 @@ export function verifyRankedReplay(
     validated[i] = [tick, code as ReplayActionCode];
   }
 
-  const engine = new TurnTrisEngine({
+  const engine = new TorxtrisEngine({
     startLevel: 1,
     gravityShiftEnabled: true,
     exoticPiecesEnabled: true,

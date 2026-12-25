@@ -1,6 +1,6 @@
 {
-  "name": "TurnTris — Gravity-Shifting Tetris",
-  "short_name": "TurnTris",
+  "name": "Torxtris — Gravity-Shifting Tetris",
+  "short_name": "Torxtris",
   "description": "Tetris reimagined: gravity rotates 90° or 180° on level-up and rare complex polyominoes unlock as you climb.",
   "start_url": "/tt/",
   "scope": "/tt/",

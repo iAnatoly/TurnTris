@@ -1,10 +1,10 @@
-# TurnTris (`TT`)
+# Torxtris (`TT`)
 
-**Gravity-shifting Tetris for the web** — built with TypeScript, React 19, HTML5 Canvas 2D, procedural Web Audio, and a deterministic replay-verified Node.js + SQLite global scoreboard.
+**Gravity-shifting Tetris for the web** — built with TypeScript, React 19, HTML5 Canvas 2D, procedural Web Audio, precision Torx-bolted hardware visuals, and a deterministic replay-verified Node.js + SQLite global scoreboard.
 
 Play live: **[https://toly.dev/tt/](https://toly.dev/tt/)**
 
-## What Makes TurnTris Different
+## What Makes Torxtris Different
 
 1. **90° & 180° Gravity Shifts on Level-Up**
    - Every **8 lines**, you advance a level and the fall direction rotates **90° clockwise**, **90° counter-clockwise**, or flips **180°** (`↓ SOUTH`, `← WEST`, `↑ NORTH`, `→ EAST`).
@@ -29,7 +29,7 @@ Play live: **[https://toly.dev/tt/](https://toly.dev/tt/)**
 
 3. **Deterministic Replay-Verified Global Scoreboard**
    - **Ranked Eligibility:** Requires **Start Level 1**, **Gravity Shifts ON**, and **Exotic Pieces ON** (custom modes remain saved locally).
-   - **Zero-Trust Verification:** Starting a Ranked run fetches a server-issued RNG seed; during play the client runs on a fixed `16ms` integer timestep and records compact `[tick, action]` tuples. On submission, the backend replays the exact input stream through the shared `TurnTrisEngine` and checks real wall-clock duration to compute the authoritative score.
+   - **Zero-Trust Verification:** Starting a Ranked run fetches a server-issued RNG seed; during play the client runs on a fixed `16ms` integer timestep and records compact `[tick, action]` tuples. On submission, the backend replays the exact input stream through the shared `TorxtrisEngine` and checks real wall-clock duration to compute the authoritative score.
    - **Arcade Leaderboard:** 2–16 character arcade handles with leetspeak-aware profanity filtering, multiple entries per player allowed, and **All-Time** + **Weekly (rolling 7d)** tabs alongside local personal bests.
 
 4. **Modern Guideline+ Feel**

@@ -1,4 +1,4 @@
-import { BOARD_COLS, BUFFER_ROWS, TurnTrisEngine, VISIBLE_ROWS } from '../game/engine';
+import { BOARD_COLS, BUFFER_ROWS, TorxtrisEngine, VISIBLE_ROWS } from '../game/engine';
 import { GRAVITY_THEMES } from '../game/gravity';
 import { getPieceCells, PIECES } from '../game/pieces';
 import type { ClearedCellInfo, HardDropTrail } from '../game/types';
@@ -185,7 +185,7 @@ export class ArenaRenderer {
     return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
   }
 
-  update(dtMs: number, engine: TurnTrisEngine, screenShake: boolean): void {
+  update(dtMs: number, engine: TorxtrisEngine, screenShake: boolean): void {
     // Freeze animations while paused so timers, particles, and rotation stay intact
     if (engine.status === 'paused') return;
 
@@ -242,7 +242,7 @@ export class ArenaRenderer {
     }
   }
 
-  render(ctx: CanvasRenderingContext2D, engine: TurnTrisEngine, showGhost: boolean): void {
+  render(ctx: CanvasRenderingContext2D, engine: TorxtrisEngine, showGhost: boolean): void {
     const theme = GRAVITY_THEMES[engine.gravityDir];
     const cx = ARENA_SIZE / 2;
     const cy = ARENA_SIZE / 2;
@@ -275,14 +275,28 @@ export class ArenaRenderer {
     const left = -BOARD_PX_W / 2;
     const top = -BOARD_PX_H / 2;
 
-    // Playfield backdrop + outer glow
+    // Machined playfield chassis flange + outer glow
     ctx.save();
     ctx.shadowColor = theme.accentGlow;
     ctx.shadowBlur = 18;
-    ctx.fillStyle = '#090e1a';
-    this.roundRect(ctx, left - 4, top - 4, BOARD_PX_W + 8, BOARD_PX_H + 8, 12);
+    ctx.fillStyle = '#0d1424';
+    this.roundRect(ctx, left - 12, top - 12, BOARD_PX_W + 24, BOARD_PX_H + 24, 14);
     ctx.fill();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
     ctx.restore();
+
+    // 4 machined Torx corner bolts fastening the rotating well chassis
+    const flangeOffsets: Array<[number, number, number]> = [
+      [left - 5.5, top - 5.5, 0.25],
+      [left + BOARD_PX_W + 5.5, top - 5.5, 0.72],
+      [left - 5.5, top + BOARD_PX_H + 5.5, 1.05],
+      [left + BOARD_PX_W + 5.5, top + BOARD_PX_H + 5.5, 0.48],
+    ];
+    for (const [fx, fy, rot] of flangeOffsets) {
+      this.drawTorxScrew(ctx, fx, fy, 5.2, rot, theme.accent);
+    }
 
     // Inner well clip for grid, streamlines, beams, settled blocks, ghost, flashes
     ctx.save();
@@ -457,7 +471,7 @@ export class ArenaRenderer {
     }
 
     // Floor directional arrow badge
-    this.drawFloorArrow(ctx, 0, top + BOARD_PX_H + 14, theme.accent);
+    this.drawFloorArrow(ctx, 0, top + BOARD_PX_H + 20, theme.accent);
 
     ctx.restore(); // end board rotation
 
@@ -523,6 +537,101 @@ export class ArenaRenderer {
       ctx.fillStyle = isActive ? accent : 'rgba(148, 163, 184, 0.4)';
       ctx.fillText(m.label, m.x, m.y);
     }
+    ctx.restore();
+
+    // 4 outer machined corner mounting plates with Torx screws anchoring the chamber
+    const cornerPlates: Array<{ x: number; y: number; sx: number; sy: number; rot: number }> = [
+      { x: 30, y: 30, sx: 1, sy: 1, rot: 0.2 },
+      { x: ARENA_SIZE - 30, y: 30, sx: -1, sy: 1, rot: 0.65 },
+      { x: 30, y: ARENA_SIZE - 30, sx: 1, sy: -1, rot: 0.9 },
+      { x: ARENA_SIZE - 30, y: ARENA_SIZE - 30, sx: -1, sy: -1, rot: 0.42 },
+    ];
+    for (const cp of cornerPlates) {
+      ctx.save();
+      ctx.translate(cp.x, cp.y);
+      ctx.scale(cp.sx, cp.sy);
+      ctx.beginPath();
+      ctx.moveTo(-22, -22);
+      ctx.lineTo(18, -22);
+      ctx.lineTo(26, -12);
+      ctx.lineTo(-12, 26);
+      ctx.lineTo(-22, 18);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(20, 30, 50, 0.72)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.26)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+      this.drawTorxScrew(ctx, cp.x - cp.sx * 4, cp.y - cp.sy * 4, 8.2, cp.rot, accent);
+    }
+  }
+
+  private drawTorxScrew(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    radius: number,
+    rotRad: number,
+    accent: string,
+  ): void {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rotRad);
+
+    // Outer chamfered titanium bezel
+    const rimGrad = ctx.createLinearGradient(-radius, -radius, radius, radius);
+    rimGrad.addColorStop(0, '#64748b');
+    rimGrad.addColorStop(0.5, '#2b3950');
+    rimGrad.addColorStop(1, '#0c1220');
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, Math.PI * 2);
+    ctx.fillStyle = rimGrad;
+    ctx.fill();
+    ctx.strokeStyle = this.hexWithAlpha(accent, 0.32);
+    ctx.lineWidth = 0.85;
+    ctx.stroke();
+
+    // Brushed recessed screw face
+    const innerR = radius * 0.8;
+    const faceGrad = ctx.createRadialGradient(
+      -innerR * 0.3,
+      -innerR * 0.3,
+      innerR * 0.1,
+      0,
+      0,
+      innerR,
+    );
+    faceGrad.addColorStop(0, '#3a4a66');
+    faceGrad.addColorStop(0.7, '#192336');
+    faceGrad.addColorStop(1, '#0b101d');
+    ctx.beginPath();
+    ctx.arc(0, 0, innerR, 0, Math.PI * 2);
+    ctx.fillStyle = faceGrad;
+    ctx.fill();
+
+    // Authentic 6-lobe ISO Torx hexalobular star socket
+    const rOuter = radius * 0.56;
+    const rInner = radius * 0.31;
+    const rMid = (rOuter + rInner) / 2;
+    const rAmp = (rOuter - rInner) / 2;
+    const steps = 36;
+    ctx.beginPath();
+    for (let i = 0; i < steps; i++) {
+      const theta = (i / steps) * Math.PI * 2;
+      const r = rMid + rAmp * Math.cos(6 * theta);
+      const px = r * Math.cos(theta);
+      const py = r * Math.sin(theta);
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#050810';
+    ctx.fill();
+    ctx.strokeStyle = this.hexWithAlpha(accent, 0.5);
+    ctx.lineWidth = 0.7;
+    ctx.stroke();
+
     ctx.restore();
   }
 
@@ -602,19 +711,28 @@ export class ArenaRenderer {
     ctx.fillRect(bx + 4.5, by + 4.5, bs - 9, bs - 9);
 
     if (isExotic) {
-      const m = bs / 2;
+      const cx = bx + bs / 2;
+      const cy = by + bs / 2;
+      const rOuter = bs * 0.29;
+      const rInner = bs * 0.16;
+      const rMid = (rOuter + rInner) / 2;
+      const rAmp = (rOuter - rInner) / 2;
       ctx.save();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
-      ctx.lineWidth = 1.25;
       ctx.beginPath();
-      ctx.moveTo(bx + m, by + 4.5);
-      ctx.lineTo(bx + bs - 4.5, by + m);
-      ctx.lineTo(bx + m, by + bs - 4.5);
-      ctx.lineTo(bx + 4.5, by + m);
+      for (let i = 0; i < 24; i++) {
+        const theta = (i / 24) * Math.PI * 2;
+        const r = rMid + rAmp * Math.cos(6 * theta);
+        const px = cx + r * Math.cos(theta);
+        const py = cy + r * Math.sin(theta);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
       ctx.closePath();
-      ctx.stroke();
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
+      ctx.fillStyle = 'rgba(6, 9, 17, 0.45)';
       ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 1.15;
+      ctx.stroke();
       ctx.restore();
     }
 

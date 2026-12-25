@@ -6,6 +6,7 @@ import {
   type ScorePeriod,
 } from '../api/scoreboard';
 import type { HighScoreEntry } from '../game/types';
+import { PanelBolts } from './TorxScrew';
 
 type BoardTab = 'all' | 'week' | 'local';
 
@@ -105,6 +106,7 @@ export const ScoreboardModal: React.FC<ScoreboardModalProps> = ({
         aria-labelledby="scoreboard-modal-title"
         onClick={(e) => e.stopPropagation()}
       >
+        <PanelBolts />
         <div className="modal-header">
           <div>
             <h2 id="scoreboard-modal-title" className="modal-title-icon">

@@ -6,7 +6,7 @@ import { ScoreboardStore } from './db';
 
 const HOST = process.env.HOST ?? '127.0.0.1';
 const PORT = Number(process.env.PORT ?? '3010');
-const DB_PATH = resolve(process.env.DB_PATH ?? './data/turntris.db');
+const DB_PATH = resolve(process.env.DB_PATH ?? './data/torxtris.db');
 const IP_SALT = process.env.IP_SALT;
 
 mkdirSync(dirname(DB_PATH), { recursive: true });
@@ -27,11 +27,11 @@ server.requestTimeout = 15_000;
 server.headersTimeout = 10_000;
 
 server.listen(PORT, HOST, () => {
-  console.log(`TurnTris Scoreboard API listening on http://${HOST}:${PORT} (db=${DB_PATH})`);
+  console.log(`Torxtris Scoreboard API listening on http://${HOST}:${PORT} (db=${DB_PATH})`);
 });
 
 function shutdown(signal: string): void {
-  console.log(`Received ${signal}, shutting down TurnTris Scoreboard API...`);
+  console.log(`Received ${signal}, shutting down Torxtris Scoreboard API...`);
   server.close(() => {
     store.close();
     process.exit(0);

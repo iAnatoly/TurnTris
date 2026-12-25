@@ -17,6 +17,7 @@ import type {
   RunStats,
 } from '../game/types';
 import { PiecePreview } from './PiecePreview';
+import { PanelBolts, TorxScrew } from './TorxScrew';
 
 function formatDuration(ms: number): string {
   const totalSec = Math.floor(Math.max(0, ms) / 1000);
@@ -79,8 +80,12 @@ export const StartOverlay: React.FC<StartOverlayProps> = ({
   return (
     <div className="arena-overlay">
       <div className="overlay-card start-card">
+        <PanelBolts />
+        <div className="hero-torx-wrap" aria-hidden="true">
+          <TorxScrew size={40} angleDeg={15} glowAccent />
+        </div>
         <div className="hero-pill">GRAVITY-SHIFTING TETRIS</div>
-        <h2 className="hero-title">TURNTRIS</h2>
+        <h2 className="hero-title">TORXTRIS</h2>
         <p className="hero-desc">
           Every {LINES_PER_LEVEL} lines, gravity rotates <strong>90° or 180°</strong> and a rare{' '}
           <strong>complex polyomino</strong> enters the bag.
@@ -201,6 +206,7 @@ export const PauseOverlay: React.FC<PauseOverlayProps> = ({
   return (
     <div className="arena-overlay">
       <div className="overlay-card compact-card">
+        <PanelBolts />
         <h2>PAUSED</h2>
         <p className="hero-desc">
           Gravity is pulling{' '}
@@ -272,6 +278,7 @@ export const GameOverOverlay: React.FC<GameOverOverlayProps> = ({
   return (
     <div className="arena-overlay">
       <div className="overlay-card gameover-card">
+        <PanelBolts />
         {newHighScore && (
           <div className="record-badge">
             <Trophy size={14} aria-hidden="true" /> NEW PERSONAL BEST!

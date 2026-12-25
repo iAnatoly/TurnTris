@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TurnTrisEngine } from './engine';
+import { TorxtrisEngine } from './engine';
 import { containsProfanity, validateHandle } from './handle';
 import {
   applyReplayAction,
@@ -14,7 +14,7 @@ import {
 describe('Deterministic replay verification', () => {
   it('reproduces identical stats for a full played game ending in game over', () => {
     const seed = 987654321;
-    const clientEngine = new TurnTrisEngine({
+    const clientEngine = new TorxtrisEngine({
       startLevel: 1,
       gravityShiftEnabled: true,
       exoticPiecesEnabled: true,

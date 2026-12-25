@@ -64,8 +64,10 @@ export const DEFAULT_SETTINGS: GameSettings = {
   exoticPiecesEnabled: true,
 };
 
-export const SETTINGS_STORAGE_KEY = 'turntris.settings.v1';
-export const SCORES_STORAGE_KEY = 'turntris.scores.v1';
+export const SETTINGS_STORAGE_KEY = 'torxtris.settings.v1';
+export const SCORES_STORAGE_KEY = 'torxtris.scores.v1';
+const LEGACY_SETTINGS_KEY = 'turntris.settings.v1';
+const LEGACY_SCORES_KEY = 'turntris.scores.v1';
 
 const VALID_PRESETS: readonly ControlPreset[] = ['wasd_spatial', 'wasd_board', 'arrows_spatial'];
 const VALID_OPPOSITE_MODES: readonly OppositeKeyMode[] = ['rotate_cw', 'hard_drop', 'none'];
@@ -137,7 +139,9 @@ export function sanitizeSettings(raw: unknown): GameSettings {
 export function loadSettings(): GameSettings {
   if (typeof window === 'undefined') return cloneDefaultSettings();
   try {
-    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(SETTINGS_STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_SETTINGS_KEY);
     if (!raw) return cloneDefaultSettings();
     return sanitizeSettings(JSON.parse(raw));
   } catch {
@@ -199,7 +203,9 @@ export function sanitizeHighScores(raw: unknown): HighScoreEntry[] {
 export function loadHighScores(): HighScoreEntry[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = window.localStorage.getItem(SCORES_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(SCORES_STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_SCORES_KEY);
     if (!raw) return [];
     return sanitizeHighScores(JSON.parse(raw));
   } catch {
@@ -235,6 +241,8 @@ export function clearSavedData(): void {
   try {
     window.localStorage.removeItem(SETTINGS_STORAGE_KEY);
     window.localStorage.removeItem(SCORES_STORAGE_KEY);
+    window.localStorage.removeItem(LEGACY_SETTINGS_KEY);
+    window.localStorage.removeItem(LEGACY_SCORES_KEY);
   } catch {
     // Ignore storage errors
   }

@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
-import { TurnTrisEngine } from '../src/game/engine';
+import { TorxtrisEngine } from '../src/game/engine';
 import {
   applyReplayAction,
   createSeededRng,
@@ -17,7 +17,7 @@ function simulateRankedRun(seed: number, variant = 0): {
   finalTick: number;
   expectedScore: number;
 } {
-  const engine = new TurnTrisEngine({
+  const engine = new TorxtrisEngine({
     startLevel: 1,
     gravityShiftEnabled: true,
     exoticPiecesEnabled: true,
@@ -198,7 +198,7 @@ describe('Scoreboard API integration', () => {
     const sim = simulateRankedRun(run.seed, 0);
     // Artificially pad finalTick to a 30-second game (1875 ticks) by delaying first inputs? No: check if sim took > 4s, else create slow run
     const slowInputs: ReplayInputTuple[] = [];
-    const engine = new TurnTrisEngine({
+    const engine = new TorxtrisEngine({
       startLevel: 1,
       gravityShiftEnabled: true,
       exoticPiecesEnabled: true,

@@ -41,8 +41,10 @@ export interface SubmitScoreResponse {
 }
 
 const API_BASE = '/tt/api';
-const CLIENT_ID_KEY = 'turntris.clientId.v1';
-const HANDLE_KEY = 'turntris.handle.v1';
+const CLIENT_ID_KEY = 'torxtris.clientId.v1';
+const LEGACY_CLIENT_ID_KEY = 'turntris.clientId.v1';
+const HANDLE_KEY = 'torxtris.handle.v1';
+const LEGACY_HANDLE_KEY = 'turntris.handle.v1';
 
 export function isRankedEligible(settings: GameSettings): boolean {
   return (
@@ -55,8 +57,11 @@ export function isRankedEligible(settings: GameSettings): boolean {
 export function getOrCreateClientId(): string {
   if (typeof window === 'undefined') return 'local-client-id';
   try {
-    const existing = window.localStorage.getItem(CLIENT_ID_KEY);
+    const existing =
+      window.localStorage.getItem(CLIENT_ID_KEY) ??
+      window.localStorage.getItem(LEGACY_CLIENT_ID_KEY);
     if (existing && /^[A-Za-z0-9_-]{8,64}$/.test(existing)) {
+      window.localStorage.setItem(CLIENT_ID_KEY, existing);
       return existing;
     }
     const generated =
@@ -73,7 +78,11 @@ export function getOrCreateClientId(): string {
 export function loadSavedHandle(): string {
   if (typeof window === 'undefined') return '';
   try {
-    return window.localStorage.getItem(HANDLE_KEY) ?? '';
+    return (
+      window.localStorage.getItem(HANDLE_KEY) ??
+      window.localStorage.getItem(LEGACY_HANDLE_KEY) ??
+      ''
+    );
   } catch {
     return '';
   }

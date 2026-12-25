@@ -1,15 +1,16 @@
 {
-  "name": "turntris",
+  "name": "torxtris",
   "version": "1.0.0",
   "type": "module",
   "license": "MIT",
-  "description": "TurnTris (TT) — Gravity-shifting Tetris with 90°/180° fall rotation on level-up and exotic polyominoes",
+  "description": "Torxtris (TT) — Gravity-shifting Tetris with 90°/180° fall rotation on level-up and exotic polyominoes",
   "homepage": "https://toly.dev/tt/",
   "repository": {
     "type": "git",
     "url": "https://github.com/iAnatoly/TurnTris.git"
   },
   "keywords": [
+    "torxtris",
     "tetris",
     "game",
     "typescript",

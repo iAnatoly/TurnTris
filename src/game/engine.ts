@@ -71,7 +71,7 @@ function sameOccupiedCellSet(
   return true;
 }
 
-export class TurnTrisEngine {
+export class TorxtrisEngine {
   board: (BoardCell | null)[][] = [];
   active: ActivePiece | null = null;
   holdPiece: PieceId | null = null;

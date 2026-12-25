@@ -1,22 +1,22 @@
-# TurnTris (`TT`) — Architecture & Design Decisions
+# Torxtris (`TT`) — Architecture & Design Decisions
 
 ## 1. System Overview
 
-TurnTris pairs a **deterministic client-side TypeScript game engine** with a **zero-dependency Node.js + SQLite scoreboard API** that imports the exact same engine code (`src/game/`) to replay and verify every submitted Ranked run server-side.
+Torxtris pairs a **deterministic client-side TypeScript game engine** with a **zero-dependency Node.js + SQLite scoreboard API** that imports the exact same engine code (`src/game/`) to replay and verify every submitted Ranked run server-side.
 
 ```mermaid
 flowchart TB
     subgraph CLIENT["Browser Client (Vite + React 19 + Canvas 2D)"]
         INPUT["Keyboard (WASD+ / Arrows+ / Touch)<br/>Fixed 16ms Timestep Loop"]
-        ENGINE_C["Shared Pure Engine (src/game/)<br/>TurnTrisEngine + Mulberry32 PRNG<br/>Replay Input Recorder [tick, action]"]
+        ENGINE_C["Shared Pure Engine (src/game/)<br/>TorxtrisEngine + Mulberry32 PRNG<br/>Replay Input Recorder [tick, action]"]
         OUT["ArenaRenderer (640×640 Canvas)<br/>SoundEngine (Web Audio + Compressor)<br/>React HUD + ScoreboardModal"]
         LS["localStorage<br/>Sanitized Settings, Handle, Local Bests"]
     end
 
     subgraph CLOUD["ora-srv (Ubuntu 24.04 ARM64 / toly.dev)"]
         NGINX["Nginx (:443 TLS + 'self' CSP)<br/>/tt/ Static SPA + /tt/api/ Rate-Limited Proxy"]
-        API["turntris-api.service (Node 22, 127.0.0.1:3010)<br/>Zero-dep esbuild bundle (server.mjs)<br/>Replays inputs through shared TurnTrisEngine"]
-        DB[("SQLite WAL<br/>/var/lib/turntris/scores.db<br/>runs + scores tables")]
+        API["torxtris-api.service (Node 22, 127.0.0.1:3010)<br/>Zero-dep esbuild bundle (server.mjs)<br/>Replays inputs through shared TorxtrisEngine"]
+        DB[("SQLite WAL<br/>/var/lib/torxtris/scores.db<br/>runs + scores tables")]
         BKP["Daily Backup Timer<br/>ora-srv-backup.sh (sqlite3.backup)"]
     end
 
@@ -45,7 +45,7 @@ src/
 │   ├── replay.ts               # Mulberry32 PRNG, 16ms fixed-step action codes, verifyRankedReplay()
 │   ├── handle.ts               # 2–16 char handle validator + leetspeak-aware profanity filter
 │   ├── settings.ts             # Presets, strict localStorage schema validation & sanitization
-│   ├── engine.ts               # TurnTrisEngine state machine, physics, lock delay, scoring
+│   ├── engine.ts               # TorxtrisEngine state machine, physics, lock delay, scoring
 │   ├── engine.test.ts          # Engine, kicks, lock-delay, T-spin, and storage Vitest suite
 │   └── replay.test.ts          # Deterministic replay & handle/profanity Vitest suite
 ├── render/
@@ -89,15 +89,15 @@ Because this is a proper 2D rotation ($\det = +1$, no reflection), clockwise (`E
 ## 4. Deterministic Replay Verification Protocol
 
 1. **Session Start (`POST /tt/api/runs`):** When a player starts a Ranked game (`Start Level = 1`, `Gravity Shifts = ON`, `Exotic Pieces = ON`), the backend generates a single-use `runId` (UUID), a cryptographic uint32 `seed`, and a 4-hour expiration window, persisting the row in SQLite `runs`.
-2. **Fixed-Step Recording:** The client seeds `TurnTrisEngine` with Mulberry32 (`createSeededRng(seed)`) and steps the simulation in exact integer `FIXED_STEP_MS = 16` ms ticks (62.5 Hz). Every applied player action — discrete keypresses, DAS/ARR repeats, soft-drop hold steps, and touch holds — is applied at the start of its tick via `applyReplayAction(engine, code)` and appended as `[tick, actionCode]` (`0..7`).
+2. **Fixed-Step Recording:** The client seeds `TorxtrisEngine` with Mulberry32 (`createSeededRng(seed)`) and steps the simulation in exact integer `FIXED_STEP_MS = 16` ms ticks (62.5 Hz). Every applied player action — discrete keypresses, DAS/ARR repeats, soft-drop hold steps, and touch holds — is applied at the start of its tick via `applyReplayAction(engine, code)` and appended as `[tick, actionCode]` (`0..7`).
 3. **Server Verification (`POST /tt/api/scores`):**
    - Validates `handle` (2–16 chars, `[A-Za-z0-9 _-]`, leetspeak-aware profanity filter) *before* consuming the run so typos or filtered handles can be corrected without losing the run.
    - Verifies monotonic ticks, per-tick action cap (`<= 12`), total input cap (`<= 30,000`), and max duration (`<= 60 min`).
-   - Replays the input stream through `TurnTrisEngine` from `run.seed` to `finalTick`, asserting the run reaches `status === 'gameover'` with `score > 0`.
+   - Replays the input stream through `TorxtrisEngine` from `run.seed` to `finalTick`, asserting the run reaches `status === 'gameover'` with `score > 0`.
    - Enforces a wall-clock anti-speedhack check (`now - run.issuedAt >= durationMs * 0.85 - 3000`) while allowing arbitrary pause durations.
    - Atomically marks `runs.consumed_at` inside a `BEGIN IMMEDIATE` SQLite transaction (preventing duplicate submissions), inserts the authoritative server-computed stats into `scores`, and returns exact All-Time and rolling 7-day Weekly ranks.
 
-## 5. SQLite Schema (`/var/lib/turntris/scores.db`)
+## 5. SQLite Schema (`/var/lib/torxtris/scores.db`)
 
 - **`runs`**: `(id PRIMARY KEY, seed, issued_at, expires_at, consumed_at, client_ip_hash)` — single-use ranked sessions with periodic cleanup of expired unconsumed runs. Raw client IPs are never stored (only a salted SHA-256 prefix).
 - **`scores`**: `(id PRIMARY KEY, run_id UNIQUE REFERENCES runs(id), handle, client_id, score, level, lines, gravity_shifts, exotics_placed, max_combo, tetrises, pentatrises, t_spins, duration_ms, created_at)` — indexed on `(score DESC, created_at ASC)` for All-Time queries and `(created_at DESC, score DESC)` for rolling 7-day Weekly queries.
@@ -117,7 +117,7 @@ Combine a strict Fisher-Yates 7-bag classic shuffle with an exotic injection lay
 Bundle Latin subsets of `@fontsource/space-grotesk` and `@fontsource/jetbrains-mono` into `/tt/assets/` with `Cache-Control: public, max-age=31536000, immutable`, keep HTML `no-cache, must-revalidate`, and enforce a `'self'`-only CSP (`connect-src 'self'` for `/tt/api/*`).
 
 ### ADR-5: Zero-Dependency Single-File Node 22 + Built-in `node:sqlite` Backend
-Bundle `server/index.ts` and shared `src/game/` modules via `esbuild` into a single `dist-server/server.mjs` (~58 KB) running on Node 22 LTS built-in `node:sqlite` (`WAL` mode) under a sandboxed `turntris-api.service` systemd unit (`127.0.0.1:3010`, `MemoryMax=256M`). Eliminates ARM64 native addon compilation, keeps `node_modules` off the server, and integrates directly into `ora-srv-backup.sh` via online `sqlite3.backup()`.
+Bundle `server/index.ts` and shared `src/game/` modules via `esbuild` into a single `dist-server/server.mjs` (~58 KB) running on Node 22 LTS built-in `node:sqlite` (`WAL` mode) under a sandboxed `torxtris-api.service` systemd unit (`127.0.0.1:3010`, `MemoryMax=256M`). Eliminates ARM64 native addon compilation, keeps `node_modules` off the server, and integrates directly into `ora-srv-backup.sh` via online `sqlite3.backup()`.
 
 ### ADR-6: Exact Integer Fixed Timestep (`16ms`) for Bit-Exact Client/Server Replay
 Using `FIXED_STEP_MS = 16` (exact integer arithmetic) instead of floating-point `16.6667ms` guarantees zero rounding drift between browser and server V8 across arbitrarily long games, while recording only applied actions keeps replay payloads compact (~2–15 KB).

@@ -2,6 +2,7 @@ import React from 'react';
 import { getExoticSpawnChance } from '../game/bag';
 import { EXOTIC_PIECE_IDS, PIECES } from '../game/pieces';
 import { PiecePreview } from './PiecePreview';
+import { PanelBolts } from './TorxScrew';
 
 interface ExoticCodexProps {
   level: number;
@@ -16,6 +17,7 @@ export const ExoticCodex: React.FC<ExoticCodexProps> = ({ level, enabled }) => {
 
   return (
     <div className="panel codex-panel">
+      <PanelBolts />
       <div className="panel-header">
         <span className="panel-title">EXOTIC POOL</span>
         <span className={`exotic-rate-pill ${chancePct > 0 ? 'is-live' : ''}`}>

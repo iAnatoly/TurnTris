@@ -2,6 +2,7 @@ import React from 'react';
 import { getKeyRoleBadge, GRAVITY_THEMES } from '../game/gravity';
 import { formatKeyCode } from '../game/settings';
 import type { GameSettings, GravityDir } from '../game/types';
+import { PanelBolts, TorxScrew } from './TorxScrew';
 
 interface GravityCompassProps {
   gravityDir: GravityDir;
@@ -32,6 +33,7 @@ export const GravityCompass: React.FC<GravityCompassProps> = ({
 
   return (
     <div className="panel compass-panel">
+      <PanelBolts />
       <div className="panel-header">
         <span className="panel-title">GRAVITY</span>
         <span
@@ -48,6 +50,7 @@ export const GravityCompass: React.FC<GravityCompassProps> = ({
           <span className={`dial-mark mark-e ${gravityDir === 'RIGHT' ? 'active' : ''}`}>E</span>
           <span className={`dial-mark mark-s ${gravityDir === 'DOWN' ? 'active' : ''}`}>S</span>
           <span className={`dial-mark mark-w ${gravityDir === 'LEFT' ? 'active' : ''}`}>W</span>
+          <TorxScrew size={18} angleDeg={targetAngleDeg} className="dial-torx-hub" />
           <div
             className="dial-needle"
             style={{
